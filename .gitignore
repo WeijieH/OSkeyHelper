@@ -1,0 +1,7 @@
+/target
+/keysender
+*.toml.tmp
+# The config file is per-user state: the program writes it where it was
+# started from (or in the config dir), and it is not part of the repo.
+/config.toml
+/oskeyhelper.toml

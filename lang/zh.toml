@@ -1,0 +1,110 @@
+# keysender 界面语言：中文（简体）。
+#
+# 键名必须与 en.toml 完全一致；缺少键名或格式错误时程序会回退到英文。
+# `{name}` 占位符由程序填入实际内容。
+
+# ---- 程序名 ----
+# 窗口标题为「<app_name> - By Oldsand v<版本号>」。
+app_name = "老沙按键宏"
+
+# ---- 状态栏 ----
+status_off = "停止"
+status_on = "运行中"
+status_paused = "已暂停"
+status_waiting = "等待焦点"
+status_no_input = "无法输入"
+status_off_detail = "当前未发送按键。"
+status_on_detail = "正在发送。"
+status_paused_detail = "双击暂停中，稍后自动恢复。"
+status_waiting_detail = "当焦点位于匹配 {window} 的窗口时开始发送。"
+status_no_input_detail = "无法打开输入注入设备，因此无法发送任何输入。详见下方日志。"
+hint_toggle = "按 {hotkey} 开关"
+
+# ---- 按钮 ----
+btn_start = "开始"
+btn_stop = "停止"
+btn_light_theme = "浅色主题"
+btn_dark_theme = "深色主题"
+add_step = "+ 步骤"
+add_sequence = "+ 序列"
+remove = "移除"
+remove_step = "移除该步骤"
+
+# ---- 设置 ----
+settings = "设置"
+target_window = "目标窗口"
+target_window_hint = "部分匹配"
+tip_target_window = "按窗口标题、类名或应用 ID 匹配：任一包含该片段即算命中。"
+only_when_focused = "仅窗口聚焦时"
+only_when_focused_hint = "自动暂停"
+tip_only_when_focused = "切走（Alt-Tab）时暂停发送，回到目标窗口后自动恢复。"
+hotkey = "全局快捷键"
+hotkey_hint = "例如 F3|F9|Mouse4"
+tip_hotkey = "多个触发器并联，按其中任意一个即可开始或停止发送。"
+default_hold = "默认按下时长（毫秒）"
+default_hold_hint = "步骤默认值"
+tip_default_hold = "循环序列中按键保持按下的时长；步骤自设按住时长时以其为准。"
+quick_pause = "快速暂停（毫秒）"
+quick_pause_hint = "0 = 关闭"
+tip_quick_pause = "双击左键暂停发送此时长，到时自动恢复。"
+double_click = "双击间隔（毫秒）"
+double_click_hint = "最大间隔"
+tip_double_click = "两次左键点击间隔小于该值才算一次双击。"
+
+# ---- 配置 ----
+configs = "配置"
+add_config = "+ 配置"
+remove_config = "移除该配置"
+last_config = "最后一个配置不能移除"
+
+# ---- 序列 ----
+sequences = "序列"
+sequence = "序列 {n}"
+mode_loop = "循环"
+mode_hold = "按住"
+hold_hint = "1-9、a-z、鼠标键"
+tip_hold_key = "按住序列在发送开启期间保持该键按下；不支持修饰键与功能键。"
+col_key = "按键或鼠标键"
+col_wait = "随后等待（毫秒）"
+col_hold = "按住（毫秒）"
+col_delay = "随机延迟（毫秒）"
+max_sequences = "最多 {n} 个序列"
+max_steps = "每个序列最多 {n} 个步骤"
+no_sequences = "暂无序列。每个序列会在发送开启期间循环执行其步骤，所有序列并行运行。"
+
+# ---- 日志模块 ----
+log = "日志"
+log_expand = "展开日志"
+log_collapse = "收起日志"
+log_follow = "跟踪"
+log_follow_tooltip = "新日志到达时自动滚动到底部"
+
+# ---- 输入框占位提示 ----
+ph_window = "窗口标题或类名的片段；留空 = 任意窗口"
+ph_step_key = "按键，例如 1 或 shift+lmb"
+ph_delay = "0 = 关闭"
+ph_hold = "默认"
+ph_seq_name = "名称（可选）"
+
+# ---- 配置模板 ----
+config_name = "配置 {n}"
+active_config = "当前激活配置：{name}"
+
+# ---- 配置文件（头部按钮与版本标记） ----
+pick_config = "选择配置文件"
+pick_config_tip = "点击更换配置文件（当前：{path}）"
+version_warning_legacy = "配置文件没有版本标记（旧版 keysender 写入），已按当前格式 {n} 加载；保存后会补上版本标记。"
+version_warning_mismatch = "配置文件版本 {file} 与程序版本 {app} 不一致，仍按当前格式加载。"
+
+# ---- 错误信息模板 ----
+err_not_number = "{what}：{text} 不是数字"
+err_negative = "{what}：{text} 不能为负数"
+err_bad_key = "{what} 不是有效的按键或按键组合"
+err_seq_key = "序列 {seq}：按键 {key}"
+err_seq_wait = "序列 {seq}：步骤 {key} 的等待时间"
+err_seq_hold = "序列 {seq}：步骤 {key} 的按住时长"
+err_seq_delay = "序列 {seq}：步骤 {key} 的随机延迟"
+err_hotkey_unavailable = "{err}。全局快捷键不可用；按钮仍然可用。"
+err_save_failed = "已应用，但保存失败：{err}"
+err_config_defaults = "{err}（已显示默认配置；应用时将覆盖该文件）"
+err_config_load = "配置文件读取失败：{detail}"

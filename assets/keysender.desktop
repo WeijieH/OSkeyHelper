@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=老沙按键宏
+GenericName=Key Macro Tool
+Comment=按键宏工具：按配置序列发送按键与鼠标点击
+Exec=/home/whuang/Projects/keysender-gui-qwen/target/debug/keysender
+Icon=laosha-keymacro
+Terminal=false
+Categories=Utility;
+StartupWMClass=keysender

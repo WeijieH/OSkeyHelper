@@ -1,0 +1,111 @@
+# keysender UI language: English (the reference language).
+#
+# Keys must match the other language files in this directory exactly; the
+# program falls back to English when a language file is missing a key or is
+# malformed. `{name}` placeholders are filled in by the program.
+
+# ---- program name ----
+# The window title is "<app_name> - By Oldsand v<version>".
+app_name = "OSKeyheler"
+
+# ---- status bar ----
+status_off = "OFF"
+status_on = "ON"
+status_paused = "PAUSED"
+status_waiting = "WAITING"
+status_no_input = "NO INPUT"
+status_off_detail = "Not sending."
+status_on_detail = "Sending."
+status_paused_detail = "Quick pause; resumes by itself."
+status_waiting_detail = "Sends once a window matching {window} is focused."
+status_no_input_detail = "Cannot open the input injection device, so nothing can be sent. See the log below."
+hint_toggle = "Toggle with {hotkey}"
+
+# ---- buttons ----
+btn_start = "Start"
+btn_stop = "Stop"
+btn_light_theme = "Light theme"
+btn_dark_theme = "Dark theme"
+add_step = "+ Step"
+add_sequence = "+ Sequence"
+remove = "Remove"
+remove_step = "Remove this step"
+
+# ---- settings ----
+settings = "Settings"
+target_window = "Target window"
+target_window_hint = "partial match"
+tip_target_window = "Matches the window title, class and app id: a substring of any of them counts."
+only_when_focused = "Only when focused"
+only_when_focused_hint = "auto-pause"
+tip_only_when_focused = "Sends pause while you are alt-tabbed away from the target window, and resume once it is back."
+hotkey = "Hotkey"
+hotkey_hint = "e.g. F3|F9|Mouse4"
+tip_hotkey = "Several triggers can run in parallel; pressing any one of them starts or stops sending."
+default_hold = "Default hold (ms)"
+default_hold_hint = "step default"
+tip_default_hold = "How long a key stays down in a loop sequence, unless the step sets its own hold."
+quick_pause = "Quick pause (ms)"
+quick_pause_hint = "0 = off"
+tip_quick_pause = "A left double click suspends sending for this long; it resumes by itself."
+double_click = "Double click (ms)"
+double_click_hint = "max gap"
+tip_double_click = "Two left clicks closer together than this gap count as one double click."
+
+# ---- configs ----
+configs = "Configs"
+add_config = "+ Config"
+remove_config = "Remove this configuration"
+last_config = "The last configuration cannot be removed"
+
+# ---- sequences ----
+sequences = "Sequences"
+sequence = "Sequence {n}"
+mode_loop = "Loop"
+mode_hold = "Hold"
+hold_hint = "1-9, a-z, mouse buttons"
+tip_hold_key = "A hold sequence keeps its single key pressed for as long as sending is on; modifiers and function keys are not allowed."
+col_key = "Key or mouse button"
+col_wait = "Then wait (ms)"
+col_hold = "Hold (ms)"
+col_delay = "Random delay (ms)"
+max_sequences = "At most {n} sequences"
+max_steps = "At most {n} steps per sequence"
+no_sequences = "No sequences. Each one loops through its steps for as long as sending is on; all of them run in parallel."
+
+# ---- log module ----
+log = "Log"
+log_expand = "Expand the log"
+log_collapse = "Collapse the log"
+log_follow = "Follow"
+log_follow_tooltip = "Scroll to new entries as they arrive"
+
+# ---- input placeholders ----
+ph_window = "part of the window title or class; empty = any window"
+ph_step_key = "key, e.g. 1 or shift+lmb"
+ph_delay = "0 = off"
+ph_hold = "default"
+ph_seq_name = "name (optional)"
+
+# ---- config templates ----
+config_name = "Config {n}"
+active_config = "Active config: {name}"
+
+# ---- the config file (header button and version marker) ----
+pick_config = "Choose a config file"
+pick_config_tip = "Click to pick another config file (now: {path})"
+version_warning_legacy = "This config file has no version marker (written by an older keysender); it is loaded as version {n}, and saving will add one."
+version_warning_mismatch = "Config file version {file} does not match the program's {app}; it is loaded anyway."
+
+# ---- error templates ----
+err_not_number = "{what}: {text} is not a number"
+err_negative = "{what}: {text} must not be negative"
+err_bad_key = "{what} is not a valid key or key combination"
+err_seq_key = "sequence {seq}: key {key}"
+err_seq_wait = "sequence {seq}: wait of step {key}"
+err_seq_hold = "sequence {seq}: hold of step {key}"
+err_seq_delay = "sequence {seq}: random delay of step {key}"
+err_hotkey_unavailable = "{err}. The global hotkey is unavailable; the button still works."
+err_save_failed = "applied, but could not save: {err}"
+err_config_defaults = "{err} (showing defaults instead; applying overwrites the file)"
+err_config_load = "could not read the config file: {detail}"
