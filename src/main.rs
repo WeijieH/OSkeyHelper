@@ -17,6 +17,7 @@ mod ui;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once};
+use gpui_kit::TaskExt;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
@@ -154,11 +155,10 @@ fn main() {
                 // and the form fields lose their width; nothing breaks, but
                 // nothing reads well either.
                 window_min_size: Some(size(px(720.), px(520.))),
-                // The localized program name, the byline, and the version
-                // at the end; a language switch mid-run does not change the
-                // title (the toolkit has no way to set it live).
+                // The title comes from the language file and is kept in sync
+                // with language switches by the view (Window::set_window_title).
                 titlebar: Some(TitlebarOptions {
-                    title: Some(format!("{} - By Oldsand v{}", lang.app_name, env!("CARGO_PKG_VERSION")).into()),
+                    title: Some(lang.window_title().into()),
                     ..Default::default()
                 }),
                 app_id: Some("keysender".into()),
@@ -180,7 +180,10 @@ fn main() {
                     )
                 })
             })
-            .expect("failed to open the window");
+            // The window opens asynchronously now; nothing here needs the
+            // handle, so let the task run in the background and log a
+            // failure instead of panicking on it.
+            .detach_and_log_err(cx);
             cx.activate(true);
         });
     cleanup();

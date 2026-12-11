@@ -127,6 +127,12 @@ pub struct Lang {
 }
 
 impl Lang {
+    /// The window title: the localized program name, the byline, and the
+    /// version the program was built with.
+    pub fn window_title(&self) -> String {
+        format!("{} - By Oldsand v{}", self.app_name, env!("CARGO_PKG_VERSION"))
+    }
+
     /// The strings for `code`: Chinese for `zh` (and `zh-*` variants),
     /// English for everything else. A broken language file falls back to
     /// English with a note on stderr.

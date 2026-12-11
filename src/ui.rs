@@ -632,6 +632,9 @@ impl KeysenderView {
         }
         self.language = code.to_string();
         self.lang = Lang::load(code);
+        // The window title carries the localized name, so it moves with the
+        // language (the toolkit gained a live title setter in gpui 0.3).
+        window.set_window_title(&self.lang.window_title());
         let name = if code.trim().to_ascii_lowercase().starts_with("zh") { "Chinese" } else { "English" };
         self.log_ui(format!("interface language: {name}"));
         self.refresh_placeholders(window, cx);
