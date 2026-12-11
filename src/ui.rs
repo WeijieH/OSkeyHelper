@@ -18,7 +18,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, StyledExt, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Entity, Hsla, ScrollHandle, SharedString, Subscription, Task, Window, div, px, svg,
+    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Hsla, ScrollHandle, SharedString, Subscription, Task, Window, div,
+    px, svg,
 };
 
 use crate::config::{Config, ConfigProfile, SeqConfig, SeqMode, StepConfig, CONFIG_VERSION, MAX_SEQUENCES, MAX_STEPS};
@@ -1329,10 +1330,11 @@ impl KeysenderView {
                     .child(mode_menu)
                     .child(
                         div().h_flex().items_center().gap_2().child(
-                            div().text_xs().text_color(muted).child(self.lang.own_hotkey.clone()),
-                        ).child(
+                            // No label beside the field: its placeholder says
+                            // what goes in here, and once a key is typed the
+                            // key is all there is to see.
                             div()
-                                .w(px(110.))
+                                .w(px(150.))
                                 .id(("own-key", seq_id))
                                 .tooltip({
                                     let tip: SharedString = self.lang.tip_own_key.clone().into();
@@ -1832,6 +1834,11 @@ impl Render for KeysenderView {
                             .items_center()
                             .justify_center()
                             .text_xs()
+                            // The active tab is semibold, and the fallback
+                            // face of ✕ has no bold cut — inheriting the
+                            // weight would leave the glyph blank, so the box
+                            // resets to normal weight like every other ✕.
+                            .font_weight(FontWeight(400.0))
                             .border_1()
                             .border_color(x_line)
                             .text_color(x_color)

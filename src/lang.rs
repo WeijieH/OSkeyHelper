@@ -64,8 +64,6 @@ pub struct Lang {
     /// The sequence's mode picker: "Loop" / "Hold".
     pub mode_loop: String,
     pub mode_hold: String,
-    /// The label beside the sequence's independent hotkey field.
-    pub own_hotkey: String,
     /// The tooltip on the independent hotkey field.
     pub tip_own_key: String,
     /// The tooltip on the sequence's on/off dot.
