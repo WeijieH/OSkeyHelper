@@ -18,8 +18,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, StyledExt, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Hsla, ScrollHandle, SharedString, Subscription, Task, Window, div,
-    px, svg,
+    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Hsla, MouseButton, ScrollHandle, SharedString, Subscription, Task,
+    Window, div, px, svg,
 };
 
 use crate::config::{Config, ConfigProfile, SeqConfig, SeqMode, StepConfig, CONFIG_VERSION, MAX_SEQUENCES, MAX_STEPS};
@@ -2022,6 +2022,16 @@ impl Render for KeysenderView {
             .relative()
             .bg(background)
             .text_color(foreground)
+            // A press no control consumed drops focus from a text field,
+            // the way a browser blurs on an outside click: controls that
+            // take a press for themselves (an input focusing, a button)
+            // `prevent_default`, so their ring only survives a click
+            // that was actually meant for them.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                if !window.default_prevented() {
+                    window.blur(cx);
+                }
+            })
             // Paints the log's text selection (handles, copy plumbing);
             // the runs themselves live in the log panel below.
             .child(TextSelectionLayer)
