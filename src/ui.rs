@@ -1257,6 +1257,7 @@ impl KeysenderView {
                             .bg(if running { accent(cx) } else { cx.theme().border }),
                     )
                     .child(div().flex_1().min_w(px(80.)).max_w(px(240.)).child(Input::new(&seq.name)))
+                    .child(mode_menu)
                     .child(
                         div().h_flex().items_center().gap_2().child(
                             Switch::new(("own", seq_id))
@@ -1276,7 +1277,6 @@ impl KeysenderView {
                                 .child(Input::new(&seq.own).disabled(!seq.independent)),
                         ),
                     )
-                    .child(mode_menu)
                     .child(div().flex_1())
                     .child(
                         inverted()
