@@ -175,10 +175,7 @@ impl Engine {
     }
 
     pub fn status(&self) -> Status {
-        // The bar speaks for the whole machine: any sequence on — a global
-        // one or an independent one — is "sending".
-        let any = self.is_enabled() || lock(&self.own_on).iter().any(|&on| on);
-        if !any {
+        if !self.is_enabled() {
             Status::Off
         } else if self.is_paused() {
             Status::Paused
@@ -205,8 +202,16 @@ impl Engine {
             *current = profile.clone();
             self.generation.fetch_add(1, SeqCst) + 1
         };
-        // Independent sequences come up off; the global switch owns the rest.
-        *lock(&self.own_on) = vec![false; profile.sequences.len() + profile.hold_steps.len()];
+        // Sequences come up as the config says: the off switch is saved, so
+        // a sequence the user switched off stays off until switched on.
+        let mut own = vec![true; profile.sequences.len() + profile.hold_steps.len()];
+        for seq in &profile.sequences {
+            own[seq.pos] = !seq.off;
+        }
+        for hold in &profile.hold_steps {
+            own[hold.pos] = !hold.off;
+        }
+        *lock(&self.own_on) = own;
         for seq in profile.sequences.iter().cloned() {
             let engine = self.clone();
             thread::Builder::new()
@@ -246,19 +251,23 @@ impl Engine {
         self.set_enabled(!self.is_enabled())
     }
 
-    /// Whether a sequence is on: an independent one follows its own toggle,
-    /// the rest follow the global switch. The UI paints a running dot from
-    /// this, and the runner threads gate on it.
-    pub fn seq_on(&self, independent: bool, pos: usize) -> bool {
-        if independent {
-            lock(&self.own_on).get(pos).copied().unwrap_or(false)
-        } else {
-            self.is_enabled()
-        }
+    /// Whether one sequence is switched on: the secondary switch every
+    /// sequence has, flipped by its dot in the UI or by its independent
+    /// hotkey. Sending runs a sequence only while this and the global
+    /// switch are on.
+    pub fn seq_on(&self, pos: usize) -> bool {
+        lock(&self.own_on).get(pos).copied().unwrap_or(true)
     }
 
-    /// Flip one sequence's independent toggle (its own hotkey was pressed)
-    /// and log what it did.
+    /// The on/off state of every sequence, in position order. The UI mirrors
+    /// it into the form so the saved config carries the state across
+    /// sessions.
+    pub fn own_flags(&self) -> Vec<bool> {
+        lock(&self.own_on).clone()
+    }
+
+    /// Flip one sequence's on/off switch — its dot was clicked or its
+    /// independent hotkey pressed — and log what it did.
     pub fn toggle_own(&self, pos: usize) {
         let name = {
             let profile = self.profile();
@@ -276,7 +285,7 @@ impl Engine {
             *slot = !*slot;
             *slot
         };
-        self.log_cat(LogCat::Send, format!("sequence {name}: {} (own hotkey)", if on { "ON" } else { "OFF" }));
+        self.log_cat(LogCat::Send, format!("sequence {name}: {}", if on { "ON" } else { "OFF" }));
     }
 
     /// Called with the title / class / app id of the window that just got focus.
@@ -370,7 +379,7 @@ impl Engine {
     /// first step every time it is switched on.
     fn run_sequence(&self, generation: u64, seq: Sequence) {
         let profile = self.profile();
-        let on = || self.seq_on(seq.independent, seq.pos);
+        let on = || self.is_enabled() && self.seq_on(seq.pos);
         let mut idx = 0;
         while self.current(generation) {
             if !on() {
@@ -408,7 +417,7 @@ impl Engine {
         let mut held = false;
         loop {
             let current = self.current(generation);
-            let want = current && self.seq_on(hold.independent, hold.pos) && self.target_is_active(&profile);
+            let want = current && self.is_enabled() && self.seq_on(hold.pos) && self.target_is_active(&profile);
             if want != held {
                 held = want;
                 if want { self.down(&hold.step) } else { self.up(&hold.step) }

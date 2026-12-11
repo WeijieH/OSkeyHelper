@@ -64,11 +64,12 @@ pub struct Lang {
     /// The sequence's mode picker: "Loop" / "Hold".
     pub mode_loop: String,
     pub mode_hold: String,
-    /// The switch beside the sequence's name: start and stop this sequence
-    /// with its own hotkey instead of the global one.
+    /// The label beside the sequence's independent hotkey field.
     pub own_hotkey: String,
     /// The tooltip on the independent hotkey field.
     pub tip_own_key: String,
+    /// The tooltip on the sequence's on/off dot.
+    pub dot_tip: String,
     /// The hint under a hold sequence's single key field.
     pub hold_hint: String,
     /// The hold mode dropdown's tooltip: what may be held down.
@@ -126,7 +127,6 @@ pub struct Lang {
     err_seq_wait: String,
     err_seq_hold: String,
     err_seq_delay: String,
-    err_own_key_empty: String,
     err_own_conflict: String,
     err_hotkey_unavailable: String,
     err_save_failed: String,
@@ -247,11 +247,6 @@ impl Lang {
 
     pub fn err_seq_delay(&self, seq: &str, key: &str) -> String {
         fill(&self.err_seq_delay, &[("seq", seq), ("key", key)])
-    }
-
-    /// "sequence {seq}: the independent hotkey is on but no key is given"
-    pub fn err_own_key_empty(&self, seq: &str) -> String {
-        fill(&self.err_own_key_empty, &[("seq", seq)])
     }
 
     /// "independent hotkey {key} repeats the global hotkey"

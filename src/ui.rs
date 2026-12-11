@@ -40,9 +40,11 @@ struct SeqForm {
     /// What the sequence does while sending is on; picked in the sequence's
     /// header dropdown.
     mode: SeqMode,
-    /// The sequence starts and stops with its own hotkey instead of the
-    /// global one; the key lives in `own`.
-    independent: bool,
+    /// The sequence's on/off switch, as the saved config carries it. The dot
+    /// in the header flips it (and so does the sequence's independent
+    /// hotkey); the engine holds the live state and the form mirrors it so
+    /// the file stays in step.
+    off: bool,
     own: Entity<InputState>,
 }
 
@@ -99,6 +101,9 @@ pub struct KeysenderView {
     pending_pick: Option<PathBuf>,
     /// Engine state at the last render, to know when to render again.
     seen: (u64, Status),
+    /// The engine's per-sequence on/off state as last mirrored into the
+    /// form; see [`mirror_own`](Self::mirror_own).
+    own_seen: Vec<bool>,
 
     /// The log module at the bottom: collapsed unless the user opened it.
     log_open: bool,
@@ -168,6 +173,9 @@ impl KeysenderView {
                     let now = (this.engine.version(), this.engine.status());
                     if now != this.seen {
                         this.seen = now;
+                        // A sequence switched off by its dot or hotkey has
+                        // to reach the form, and from there the file.
+                        this.mirror_own(cx);
                         cx.notify();
                     }
                 });
@@ -249,6 +257,7 @@ impl KeysenderView {
             toggle_hover: false,
             pending_pick: None,
             seen: (0, Status::Off),
+            own_seen: Vec::new(),
             log_open: false,
             log_follow: true,
             log_scroll: ScrollHandle::new(),
@@ -263,6 +272,9 @@ impl KeysenderView {
         };
         this.fill_form(&config, window, cx);
         this.start(&config);
+        // The engine now holds the saved on/off state; remember it so the
+        // first poll does not mistake it for a change.
+        this.own_seen = this.engine.own_flags();
         if let Some(err) = load_error {
             this.error = Some(this.lang.err_config_defaults(&err));
         }
@@ -438,7 +450,7 @@ impl KeysenderView {
             name: self.new_input(seq.name.as_deref().unwrap_or(""), self.lang.sequence(index + 1), window, cx),
             steps: seq.steps.iter().map(|st| self.new_step(st, window, cx)).collect(),
             mode: seq.mode,
-            independent: seq.independent,
+            off: seq.off,
             own: self.new_input(&seq.independent_key, self.lang.ph_own_key.clone(), window, cx),
         }
     }
@@ -466,27 +478,26 @@ impl KeysenderView {
         cx.notify();
     }
 
-    /// Flip a sequence's independent-hotkey switch; like any other change it
-    /// is re-applied and re-saved, which also (re)registers the hotkey.
-    fn set_seq_independent(&mut self, seq_id: usize, on: bool, cx: &mut Context<Self>) {
-        let Some((ci, pos)) = self
-            .configs
-            .iter()
-            .enumerate()
-            .find_map(|(ci, cf)| cf.seqs.iter().position(|s| s.id == seq_id).map(move |pos| (ci, pos)))
-        else {
-            return;
-        };
-        let seq = &mut self.configs[ci].seqs[pos];
-        if seq.independent == on {
+    /// Copy the engine's per-sequence on/off state into the form so the
+    /// saved config carries it: a sequence switched off by its dot or by its
+    /// independent hotkey stays off in the file, and comes back off the next
+    /// time the program starts. Only the active configuration's sequences
+    /// have engine state; the others keep what the file said.
+    fn mirror_own(&mut self, cx: &mut Context<Self>) {
+        let flags = self.engine.own_flags();
+        if flags == self.own_seen {
             return;
         }
-        seq.independent = on;
-        let label = seq.name.read(cx).value().trim().to_string();
-        let label = if label.is_empty() { format!("seq{}", pos + 1) } else { label };
-        self.log_ui(format!("sequence {label}: independent hotkey {}", if on { "on" } else { "off" }));
+        self.own_seen = flags.clone();
+        let Some(cf) = self.configs.get_mut(self.active) else {
+            return;
+        };
+        for (pos, seq) in cf.seqs.iter_mut().enumerate() {
+            if let Some(&on) = flags.get(pos) {
+                seq.off = !on;
+            }
+        }
         self.schedule_sync(cx);
-        cx.notify();
     }
 
     /// A configuration form from its config; `index` only picks the
@@ -575,15 +586,11 @@ impl KeysenderView {
                         });
                     }
                 }
-                // The independent-hotkey switch and its field, checked here
-                // in the window's language: on means a key, the key parses,
-                // and it does not repeat the global hotkey.
-                let independent = seq.independent;
+                // The independent hotkey, checked here in the window's
+                // language: empty means no secondary switch; a key parses
+                // and must not repeat the global hotkey.
                 let independent_key = text(&seq.own);
-                if independent {
-                    if independent_key.is_empty() {
-                        return Err(self.lang.err_own_key_empty(&label));
-                    }
+                if !independent_key.is_empty() {
                     match keys::parse_own_key(&independent_key) {
                         Ok(combo) if global_combos.contains(&combo) => {
                             return Err(self.lang.err_own_conflict(&independent_key))
@@ -592,7 +599,7 @@ impl KeysenderView {
                         Err(_) => return Err(self.lang.err_bad_key(&self.lang.err_seq_key(&label, &independent_key))),
                     }
                 }
-                sequences.push(SeqConfig { name, steps, mode: seq.mode, independent, independent_key });
+                sequences.push(SeqConfig { name, steps, mode: seq.mode, independent_key, off: seq.off });
             }
             configs.push(ConfigProfile { name: text(&cf.name), sequences });
         }
@@ -659,12 +666,26 @@ impl KeysenderView {
                     .sequences
                     .iter()
                     .enumerate()
-                    .filter(|(_, seq)| seq.independent)
+                    .filter(|(_, seq)| !seq.independent_key.trim().is_empty())
                     .map(|(pos, seq)| OwnKey { pos, combo: seq.independent_key.clone() })
                     .collect()
             });
         match self.desktop.set_hotkey(&triggers, &own) {
-            Ok(None) => self.engine.log_cat(LogCat::Send, format!("global hotkey {:?} registered", cfg.hotkey)),
+            Ok(None) => {
+                self.engine.log_cat(LogCat::Send, format!("global hotkey {:?} registered", cfg.hotkey));
+                // Every sequence's own hotkey gets a line of its own, so the
+                // log shows what the desktop actually bound.
+                for key in &own {
+                    let name = cfg
+                        .configs
+                        .get(cfg.active)
+                        .and_then(|profile| profile.sequences.get(key.pos))
+                        .map(|seq| seq.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("seq{}", key.pos + 1)))
+                        .unwrap_or_else(|| format!("seq{}", key.pos + 1));
+                    self.engine
+                        .log_cat(LogCat::Send, format!("sequence {name}: independent hotkey {:?} registered", key.combo));
+                }
+            }
             Ok(Some(warning)) => self.engine.log_cat(LogCat::Send, warning),
             Err(err) => {
                 self.engine.log(format!("ERROR: {err}"));
@@ -737,8 +758,8 @@ impl KeysenderView {
             name: None,
             steps: vec![StepConfig { key: String::new(), wait: 0.5, hold: None, random_delay: 0.0 }],
             mode: SeqMode::Loop,
-            independent: false,
             independent_key: String::new(),
+            off: false,
         };
         let form = self.new_seq(&seq, self.configs[self.active].seqs.len(), window, cx);
         self.configs[self.active].seqs.push(form);
@@ -1136,9 +1157,11 @@ impl KeysenderView {
         let seq_id = seq.id;
         let mode = seq.mode;
         let muted = cx.theme().muted_foreground;
-        // A running dot: an independent sequence follows its own toggle, the
-        // rest follow the global switch, so the dot shows what is sending.
-        let running = self.engine.seq_on(seq.independent, pos);
+        // The dot is the sequence's on/off switch: clicked here, or pressed
+        // through its independent hotkey. Off means the whole card grays out
+        // and the sequence does not run while sending is on.
+        let on = self.engine.seq_on(pos);
+        let off = !on;
         // Ghost buttons barely react on this dark base; wash them red.
         // Remove buttons: on hover the colours swap (dark on light, light on dark).
         let (inv_fg, inv_bg, inv_line) = (cx.theme().foreground, cx.theme().background, cx.theme().border);
@@ -1158,6 +1181,7 @@ impl KeysenderView {
             // rather than a plain button.
             .dropdown_caret(true)
             .label(if mode == SeqMode::Hold { hold_label.as_str() } else { loop_label.as_str() })
+            .disabled(off)
             .tooltip(self.lang.tip_hold_key.as_str())
             .dropdown_menu(move |menu, _, _| {
                 menu.item(
@@ -1187,7 +1211,7 @@ impl KeysenderView {
                 .child(div().h_flex().gap_2().child(column(self.lang.col_key.clone()).flex_1()).child(div().w(px(40.))));
             if let Some(step) = seq.steps.first() {
                 body = body.child(
-                    div().h_flex().gap_2().child(div().flex_1().child(Input::new(&step.key))).child(div().w(px(40.))),
+                    div().h_flex().gap_2().child(div().flex_1().child(Input::new(&step.key).disabled(off))).child(div().w(px(40.))),
                 );
             }
             body.child(div().text_xs().text_color(muted).child(self.lang.hold_hint.clone()))
@@ -1209,10 +1233,10 @@ impl KeysenderView {
                         .id(("step", step_id))
                         .h_flex()
                         .gap_2()
-                        .child(div().flex_1().child(Input::new(&step.key)))
-                        .child(div().w(px(120.)).child(Input::new(&step.wait)))
-                        .child(div().w(px(120.)).child(Input::new(&step.hold)))
-                        .child(div().w(px(120.)).child(Input::new(&step.delay)))
+                        .child(div().flex_1().child(Input::new(&step.key).disabled(off)))
+                        .child(div().w(px(120.)).child(Input::new(&step.wait).disabled(off)))
+                        .child(div().w(px(120.)).child(Input::new(&step.hold).disabled(off)))
+                        .child(div().w(px(120.)).child(Input::new(&step.delay).disabled(off)))
                         .child(
                             inverted()
                                 .id(("remove-step", step_id))
@@ -1222,7 +1246,7 @@ impl KeysenderView {
                                     move |_, cx| cx.new(|_| TipText(tip.clone())).into()
                                 })
                                 .child("✕")
-                                .on_click(cx.listener(move |this, _, _, cx| this.remove_step(seq_id, step_id, cx))),
+                                .when(!off, |d| d.on_click(cx.listener(move |this, _, _, cx| this.remove_step(seq_id, step_id, cx)))),
                         ),
                 );
             }
@@ -1240,6 +1264,9 @@ impl KeysenderView {
             .border_color(cx.theme().border)
             .id(("seq", seq_id))
             .w_full()
+            // A switched-off sequence reads as a disabled card: washed out,
+            // with everything in it disabled but the dot.
+            .when(off, |d| d.opacity(0.55))
             .hover({
                 let tint = accent(cx).opacity(0.07);
                 move |s| s.bg(tint)
@@ -1250,23 +1277,28 @@ impl KeysenderView {
                     .gap_2()
                     .child(
                         div()
-                            .w(px(8.))
-                            .h(px(8.))
+                            .id(("seq-dot", seq_id))
+                            .w(px(10.))
+                            .h(px(10.))
                             .flex_none()
                             .rounded_full()
-                            .bg(if running { accent(cx) } else { cx.theme().border }),
+                            .bg(if on { accent(cx) } else { cx.theme().border })
+                            .cursor_pointer()
+                            .tooltip({
+                                let tip: SharedString = self.lang.dot_tip.clone().into();
+                                move |_, cx| cx.new(|_| TipText(tip.clone())).into()
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.engine.toggle_own(pos);
+                                cx.notify();
+                            })),
                     )
-                    .child(div().flex_1().min_w(px(80.)).max_w(px(240.)).child(Input::new(&seq.name)))
+                    .child(div().flex_1().min_w(px(80.)).max_w(px(240.)).child(Input::new(&seq.name).disabled(off)))
                     .child(mode_menu)
                     .child(
                         div().h_flex().items_center().gap_2().child(
-                            Switch::new(("own", seq_id))
-                                .small()
-                                .checked(seq.independent)
-                                .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                                    this.set_seq_independent(seq_id, *on, cx);
-                                })),
-                        ).child(div().text_xs().text_color(muted).child(self.lang.own_hotkey.clone())).child(
+                            div().text_xs().text_color(muted).child(self.lang.own_hotkey.clone()),
+                        ).child(
                             div()
                                 .w(px(110.))
                                 .id(("own-key", seq_id))
@@ -1274,7 +1306,7 @@ impl KeysenderView {
                                     let tip: SharedString = self.lang.tip_own_key.clone().into();
                                     move |_, cx| cx.new(|_| TipText(tip.clone())).into()
                                 })
-                                .child(Input::new(&seq.own).disabled(!seq.independent)),
+                                .child(Input::new(&seq.own).disabled(off)),
                         ),
                     )
                     .child(div().flex_1())
@@ -1283,7 +1315,7 @@ impl KeysenderView {
                             .id(("remove-seq", seq_id))
                             .px_3()
                             .child(SharedString::from(self.lang.remove.clone()))
-                            .on_click(cx.listener(move |this, _, window, cx| this.remove_seq(seq_id, window, cx))),
+                            .when(!off, |d| d.on_click(cx.listener(move |this, _, window, cx| this.remove_seq(seq_id, window, cx)))),
                     ),
             )
             .child(body)
@@ -1293,7 +1325,7 @@ impl KeysenderView {
                         Button::new(("add-step", seq_id))
                             .small()
                             .label(self.lang.add_step.as_str())
-                            .disabled(seq.steps.len() >= MAX_STEPS)
+                            .disabled(off || seq.steps.len() >= MAX_STEPS)
                             .tooltip(self.lang.max_steps().as_str())
                             .on_click(cx.listener(move |this, _, window, cx| this.add_step(seq_id, window, cx))),
                     ),
