@@ -192,6 +192,13 @@ pub struct SeqConfig {
     pub steps: Vec<StepConfig>,
     /// What the sequence does while sending is on; absent = [`SeqMode::Loop`].
     pub mode: SeqMode,
+    /// The sequence starts and stops with its own hotkey instead of the
+    /// global one; the key itself is [`SeqConfig::independent_key`].
+    pub independent: bool,
+    /// The sequence's own hotkey as written ("F5"), read only while
+    /// `independent` is on. It must not repeat the global hotkey; two
+    /// sequences may share one.
+    pub independent_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -215,6 +222,10 @@ struct RawSeq {
     steps: Option<Vec<RawStep>>,
     #[serde(default)]
     mode: Option<SeqMode>,
+    #[serde(default)]
+    independent: bool,
+    #[serde(default)]
+    independent_key: String,
     #[serde(flatten)]
     single: RawStep,
 }
@@ -246,7 +257,13 @@ impl From<RawSeq> for SeqConfig {
             None if r.single.key.is_some() => vec![r.single.into()],
             None => Vec::new(),
         };
-        SeqConfig { name: r.name, steps, mode: r.mode.unwrap_or_default() }
+        SeqConfig {
+            name: r.name,
+            steps,
+            mode: r.mode.unwrap_or_default(),
+            independent: r.independent,
+            independent_key: r.independent_key,
+        }
     }
 }
 
@@ -322,6 +339,9 @@ impl Config {
     /// Check everything and resolve key names to evdev codes.
     pub fn compile(&self) -> Result<Profile, String> {
         let triggers = keys::parse_triggers(&self.hotkey).map_err(|e| format!("hotkey: {e}"))?;
+        // The global hotkey's keyboard triggers, as parsed combos: an
+        // independent hotkey may not repeat any of them.
+        let global_combos: Vec<Combo> = triggers.keyboard.iter().filter_map(|c| keys::parse_combo(c).ok()).collect();
         positive("hold", self.hold)?;
         positive("quick pause", self.quick_pause)?;
         positive("double click", self.double_click)?;
@@ -333,17 +353,31 @@ impl Config {
         };
         let mut sequences = Vec::new();
         let mut hold_steps = Vec::new();
-        for (i, seq) in source.iter().enumerate() {
-            let name = seq.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("seq{}", i + 1));
+        for (pos, seq) in source.iter().enumerate() {
+            let name = seq.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("seq{}", pos + 1));
+            // The sequence's own hotkey, validated: present only while the
+            // independent switch is on, never a repeat of the global one.
+            let mut independent = false;
+            if seq.independent {
+                let key = seq.independent_key.trim();
+                if key.is_empty() {
+                    return Err(format!("sequence {name:?}: the independent hotkey is on but no key is given"));
+                }
+                let combo = keys::parse_own_key(key).map_err(|e| format!("sequence {name:?}: independent hotkey: {e}"))?;
+                if global_combos.contains(&combo) {
+                    return Err(format!("sequence {name:?}: independent hotkey {key:?} conflicts with the main hotkey"));
+                }
+                independent = true;
+            }
             if seq.steps.is_empty() {
                 return Err(format!("sequence {name:?} has no steps"));
             }
             if seq.mode == SeqMode::Hold {
-                // One key, kept pressed for as long as sending is on; the
-                // wait, hold and random-delay fields do not exist here.
+                // One key, kept pressed for as long as the sequence is on;
+                // the wait, hold and random-delay fields do not exist here.
                 let key = seq.steps[0].key.trim();
                 let combo = keys::hold_combo(key).map_err(|e| format!("sequence {name:?}: {e}"))?;
-                hold_steps.push(Step { label: key.to_string(), combo, wait: 0.0, hold: 0.0, random_delay: 0.0 });
+                hold_steps.push(HoldSeq { pos, independent, step: Step { label: key.to_string(), combo, wait: 0.0, hold: 0.0, random_delay: 0.0 } });
                 continue;
             }
             let mut steps = Vec::new();
@@ -359,7 +393,7 @@ impl Config {
             if steps.iter().map(|s| s.wait).sum::<f64>() <= 0.0 {
                 return Err(format!("sequence {name:?} must wait a total of more than 0 seconds per loop"));
             }
-            sequences.push(Sequence { name, steps });
+            sequences.push(Sequence { name, steps, pos, independent });
         }
 
         Ok(Profile {
@@ -387,6 +421,12 @@ fn seq_toml(header: &str, seq: &SeqConfig) -> String {
     }
     if seq.mode == SeqMode::Hold {
         out += "mode = \"hold\"\n";
+    }
+    if seq.independent {
+        out += "independent = true\n";
+    }
+    if !seq.independent_key.is_empty() {
+        out += &format!("independent_key = {}\n", q(&seq.independent_key));
     }
     out += "steps = [\n";
     for st in &seq.steps {
@@ -420,10 +460,23 @@ pub struct Step {
     pub random_delay: f64,
 }
 
+/// A looping sequence, with where it sits in the configuration (the index
+/// its independent-hotkey state is kept under) and whether that switch is on.
 #[derive(Debug, Clone)]
 pub struct Sequence {
     pub name: String,
     pub steps: Vec<Step>,
+    pub pos: usize,
+    pub independent: bool,
+}
+
+/// A hold-mode sequence: the one step it keeps pressed, plus its position
+/// and independent-hotkey state.
+#[derive(Debug, Clone)]
+pub struct HoldSeq {
+    pub pos: usize,
+    pub independent: bool,
+    pub step: Step,
 }
 
 /// A validated config, ready for the engine.
@@ -433,7 +486,7 @@ pub struct Profile {
     pub window: String,
     pub require_focus: bool,
     pub sequences: Vec<Sequence>,
-    pub hold_steps: Vec<Step>,
+    pub hold_steps: Vec<HoldSeq>,
     pub quick_pause: f64,
     pub double_click: f64,
     pub toggle_codes: Vec<KeyCode>,
@@ -523,7 +576,8 @@ steps = [
         // Mouse triggers go to the watcher, keyboard ones to KWin.
         assert_eq!(p.toggle_codes, crate::platform::mouse_trigger_codes("mouse4"));
         assert_eq!(p.hold_steps.len(), 1);
-        assert_eq!(p.hold_steps[0].label, "rmb");
+        assert_eq!(p.hold_steps[0].step.label, "rmb");
+        assert!(!p.hold_steps[0].independent);
         assert_eq!(p.sequences.len(), 1);
         assert_eq!(p.sequences[0].steps[0].label, "1");
         // The saved file keeps the mode, and comes back unchanged.
@@ -668,6 +722,91 @@ steps = [
         assert_eq!(back.hotkey, "F3");
         assert_eq!(version, "");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reads_independent_hotkeys_and_checks_them() {
+        let cfg: Config = toml::from_str(
+            r#"
+            hotkey = "F9|Mouse4"
+            [[configs]]
+            name = "mixed"
+            [[configs.keys]]
+            name = "own"
+            independent = true
+            independent_key = "F5"
+            steps = [{ key = "1", wait = 0.3 }]
+            [[configs.keys]]
+            name = "plain"
+            steps = [{ key = "2", wait = 0.3 }]
+            "#,
+        )
+        .unwrap();
+        let p = cfg.compile().unwrap();
+        assert!(p.sequences[0].independent && p.sequences[0].pos == 0);
+        assert!(!p.sequences[1].independent && p.sequences[1].pos == 1);
+
+        // What is saved comes back unchanged.
+        let again: Config = toml::from_str(&cfg.to_toml()).unwrap();
+        assert_eq!(cfg, again);
+        assert!(cfg.to_toml().contains("independent = true"));
+
+        // Two sequences may share one independent key...
+        let shared: Config = toml::from_str(
+            r#"
+            hotkey = "F9"
+            [[configs]]
+            [[configs.keys]]
+            independent = true
+            independent_key = "F5"
+            steps = [{ key = "1", wait = 0.3 }]
+            [[configs.keys]]
+            independent = true
+            independent_key = "f5"
+            steps = [{ key = "2", wait = 0.3 }]
+            "#,
+        )
+        .unwrap();
+        assert!(shared.compile().is_ok());
+
+        // ...but not the global one, and not a mouse trigger, and the
+        // switch without a key is an error.
+        let bad = |cfg: &Config| cfg.compile().unwrap_err();
+        let clash: Config = toml::from_str(
+            r#"
+            hotkey = "F9|ctrl+F5"
+            [[configs]]
+            [[configs.keys]]
+            independent = true
+            independent_key = "ctrl+f5"
+            steps = [{ key = "1", wait = 0.3 }]
+            "#,
+        )
+        .unwrap();
+        assert!(bad(&clash).contains("conflicts"));
+        let mouse: Config = toml::from_str(
+            r#"
+            hotkey = "F9"
+            [[configs]]
+            [[configs.keys]]
+            independent = true
+            independent_key = "mouse4"
+            steps = [{ key = "1", wait = 0.3 }]
+            "#,
+        )
+        .unwrap();
+        assert!(bad(&mouse).contains("keyboard"));
+        let keyless: Config = toml::from_str(
+            r#"
+            hotkey = "F9"
+            [[configs]]
+            [[configs.keys]]
+            independent = true
+            steps = [{ key = "1", wait = 0.3 }]
+            "#,
+        )
+        .unwrap();
+        assert!(bad(&keyless).contains("no key"));
     }
 
     #[test]

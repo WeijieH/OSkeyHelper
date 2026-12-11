@@ -20,7 +20,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, ClipboardItem, Context, Entity, Hsla, ScrollHandle, SharedString, Subscription, Task, Window, div, px, svg};
 
 use crate::config::{Config, ConfigProfile, SeqConfig, SeqMode, StepConfig, CONFIG_VERSION, MAX_SEQUENCES, MAX_STEPS};
-use crate::platform::Desktop;
+use crate::platform::{Desktop, OwnKey};
 use crate::engine::{Engine, LogCat, Status};
 use crate::keys;
 use crate::lang::Lang;
@@ -40,6 +40,10 @@ struct SeqForm {
     /// What the sequence does while sending is on; picked in the sequence's
     /// header dropdown.
     mode: SeqMode,
+    /// The sequence starts and stops with its own hotkey instead of the
+    /// global one; the key lives in `own`.
+    independent: bool,
+    own: Entity<InputState>,
 }
 
 /// One configuration: its name (shown on its tab, edited in the
@@ -434,6 +438,8 @@ impl KeysenderView {
             name: self.new_input(seq.name.as_deref().unwrap_or(""), self.lang.sequence(index + 1), window, cx),
             steps: seq.steps.iter().map(|st| self.new_step(st, window, cx)).collect(),
             mode: seq.mode,
+            independent: seq.independent,
+            own: self.new_input(&seq.independent_key, self.lang.ph_own_key.clone(), window, cx),
         }
     }
 
@@ -456,6 +462,29 @@ impl KeysenderView {
         seq.mode = mode;
         let label = if name.is_empty() { format!("seq{}", pos + 1) } else { name };
         self.log_ui(format!("sequence {label} mode: {}", if mode == SeqMode::Hold { "hold" } else { "loop" }));
+        self.schedule_sync(cx);
+        cx.notify();
+    }
+
+    /// Flip a sequence's independent-hotkey switch; like any other change it
+    /// is re-applied and re-saved, which also (re)registers the hotkey.
+    fn set_seq_independent(&mut self, seq_id: usize, on: bool, cx: &mut Context<Self>) {
+        let Some((ci, pos)) = self
+            .configs
+            .iter()
+            .enumerate()
+            .find_map(|(ci, cf)| cf.seqs.iter().position(|s| s.id == seq_id).map(move |pos| (ci, pos)))
+        else {
+            return;
+        };
+        let seq = &mut self.configs[ci].seqs[pos];
+        if seq.independent == on {
+            return;
+        }
+        seq.independent = on;
+        let label = seq.name.read(cx).value().trim().to_string();
+        let label = if label.is_empty() { format!("seq{}", pos + 1) } else { label };
+        self.log_ui(format!("sequence {label}: independent hotkey {}", if on { "on" } else { "off" }));
         self.schedule_sync(cx);
         cx.notify();
     }
@@ -495,9 +524,12 @@ impl KeysenderView {
     fn read_form(&self, cx: &App) -> Result<Config, String> {
         let text = |state: &Entity<InputState>| state.read(cx).value().trim().to_string();
         let hotkey = text(&self.hotkey);
-        if keys::parse_triggers(&hotkey).is_err() {
+        let Ok(triggers) = keys::parse_triggers(&hotkey) else {
             return Err(self.lang.err_bad_key(&self.lang.hotkey));
-        }
+        };
+        // The global hotkey's keyboard combos: an independent hotkey may not
+        // repeat any of them.
+        let global_combos: Vec<keys::Combo> = triggers.keyboard.iter().filter_map(|c| keys::parse_combo(c).ok()).collect();
         let hold = self.millis(&self.lang.default_hold, &text(&self.hold))?;
         let quick_pause = self.millis(&self.lang.quick_pause, &text(&self.quick_pause))?;
         let double_click = self.millis(&self.lang.double_click, &text(&self.double_click))?;
@@ -543,7 +575,24 @@ impl KeysenderView {
                         });
                     }
                 }
-                sequences.push(SeqConfig { name, steps, mode: seq.mode });
+                // The independent-hotkey switch and its field, checked here
+                // in the window's language: on means a key, the key parses,
+                // and it does not repeat the global hotkey.
+                let independent = seq.independent;
+                let independent_key = text(&seq.own);
+                if independent {
+                    if independent_key.is_empty() {
+                        return Err(self.lang.err_own_key_empty(&label));
+                    }
+                    match keys::parse_own_key(&independent_key) {
+                        Ok(combo) if global_combos.contains(&combo) => {
+                            return Err(self.lang.err_own_conflict(&independent_key))
+                        }
+                        Ok(_) => {}
+                        Err(_) => return Err(self.lang.err_bad_key(&self.lang.err_seq_key(&label, &independent_key))),
+                    }
+                }
+                sequences.push(SeqConfig { name, steps, mode: seq.mode, independent, independent_key });
             }
             configs.push(ConfigProfile { name: text(&cf.name), sequences });
         }
@@ -599,7 +648,22 @@ impl KeysenderView {
             self.error = Some(self.lang.err_bad_key(&self.lang.hotkey));
             return false;
         };
-        match self.desktop.set_hotkey(&triggers) {
+        // Every independent sequence of the configuration being switched to
+        // gets its own global shortcut registered; the others' are dropped
+        // by the same call.
+        let own: Vec<OwnKey> = cfg
+            .configs
+            .get(cfg.active)
+            .map_or(Vec::new(), |profile| {
+                profile
+                    .sequences
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, seq)| seq.independent)
+                    .map(|(pos, seq)| OwnKey { pos, combo: seq.independent_key.clone() })
+                    .collect()
+            });
+        match self.desktop.set_hotkey(&triggers, &own) {
             Ok(None) => self.engine.log_cat(LogCat::Send, format!("global hotkey {:?} registered", cfg.hotkey)),
             Ok(Some(warning)) => self.engine.log_cat(LogCat::Send, warning),
             Err(err) => {
@@ -654,6 +718,7 @@ impl KeysenderView {
             set(&cf.name, lang.config_name(i + 1));
             for (si, seq) in cf.seqs.iter().enumerate() {
                 set(&seq.name, lang.sequence(si + 1));
+                set(&seq.own, lang.ph_own_key.clone());
                 for step in &seq.steps {
                     set(&step.key, lang.ph_step_key.clone());
                     set(&step.delay, lang.ph_delay.clone());
@@ -672,6 +737,8 @@ impl KeysenderView {
             name: None,
             steps: vec![StepConfig { key: String::new(), wait: 0.5, hold: None, random_delay: 0.0 }],
             mode: SeqMode::Loop,
+            independent: false,
+            independent_key: String::new(),
         };
         let form = self.new_seq(&seq, self.configs[self.active].seqs.len(), window, cx);
         self.configs[self.active].seqs.push(form);
@@ -1065,10 +1132,13 @@ impl KeysenderView {
             )
     }
 
-    fn render_seq(&self, seq: &SeqForm, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_seq(&self, seq: &SeqForm, pos: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let seq_id = seq.id;
         let mode = seq.mode;
         let muted = cx.theme().muted_foreground;
+        // A running dot: an independent sequence follows its own toggle, the
+        // rest follow the global switch, so the dot shows what is sending.
+        let running = self.engine.seq_on(seq.independent, pos);
         // Ghost buttons barely react on this dark base; wash them red.
         // Remove buttons: on hover the colours swap (dark on light, light on dark).
         let (inv_fg, inv_bg, inv_line) = (cx.theme().foreground, cx.theme().background, cx.theme().border);
@@ -1178,7 +1248,34 @@ impl KeysenderView {
                 div()
                     .h_flex()
                     .gap_2()
+                    .child(
+                        div()
+                            .w(px(8.))
+                            .h(px(8.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(if running { accent(cx) } else { cx.theme().border }),
+                    )
                     .child(div().flex_1().min_w(px(80.)).max_w(px(240.)).child(Input::new(&seq.name)))
+                    .child(
+                        div().h_flex().items_center().gap_2().child(
+                            Switch::new(("own", seq_id))
+                                .small()
+                                .checked(seq.independent)
+                                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                    this.set_seq_independent(seq_id, *on, cx);
+                                })),
+                        ).child(div().text_xs().text_color(muted).child(self.lang.own_hotkey.clone())).child(
+                            div()
+                                .w(px(110.))
+                                .id(("own-key", seq_id))
+                                .tooltip({
+                                    let tip: SharedString = self.lang.tip_own_key.clone().into();
+                                    move |_, cx| cx.new(|_| TipText(tip.clone())).into()
+                                })
+                                .child(Input::new(&seq.own).disabled(!seq.independent)),
+                        ),
+                    )
                     .child(mode_menu)
                     .child(div().flex_1())
                     .child(
@@ -1721,8 +1818,8 @@ impl Render for KeysenderView {
                     .child(self.lang.no_sequences.clone()),
             );
         }
-        for seq in self.configs[active].seqs.iter() {
-            content = content.child(self.render_seq(seq, cx));
+        for (pos, seq) in self.configs[active].seqs.iter().enumerate() {
+            content = content.child(self.render_seq(seq, pos, cx));
         }
         content = content.child(
             div().h_flex().w_full().p_5().child(

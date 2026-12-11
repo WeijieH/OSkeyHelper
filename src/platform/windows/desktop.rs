@@ -22,14 +22,18 @@ use windows::core::w;
 
 use crate::engine::Engine;
 use crate::keys::{self, Triggers};
-use crate::platform::Desktop;
+use crate::platform::{Desktop, OwnKey};
 
 /// Commands from the interface thread to the desktop thread.
 enum Cmd {
-    /// (Re-)register the hotkey; the answer travels back on the sender.
-    Hotkey(Triggers, mpsc::Sender<Result<Option<String>, String>>),
+    /// (Re-)register the hotkeys; the answer travels back on the sender.
+    Hotkey(Triggers, Vec<OwnKey>, mpsc::Sender<Result<Option<String>, String>>),
     Stop,
 }
+
+/// Independent sequence hotkeys get ids from here up, so they never collide
+/// with the global ones (which take 0 and onwards).
+const OWN_ID_BASE: usize = 1000;
 
 /// The named mutex, held open for the process lifetime: Windows drops the
 /// name when the last handle closes, which is at exit.
@@ -77,11 +81,11 @@ pub fn connect_desktop(engine: Arc<Engine>) -> Result<Arc<dyn Desktop>, String> 
 }
 
 impl Desktop for WinDesktop {
-    /// (Re)register the hotkey on the desktop thread and wait for the answer.
-    fn set_hotkey(&self, triggers: &Triggers) -> Result<Option<String>, String> {
+    /// (Re)register the hotkeys on the desktop thread and wait for the answer.
+    fn set_hotkey(&self, triggers: &Triggers, own: &[OwnKey]) -> Result<Option<String>, String> {
         let (tx, rx) = mpsc::channel();
         self.cmd_tx
-            .send(Cmd::Hotkey(triggers.clone(), tx))
+            .send(Cmd::Hotkey(triggers.clone(), own.to_vec(), tx))
             .map_err(|_| "the desktop thread is gone".to_string())?;
         rx.recv().map_err(|_| "the desktop thread is gone".to_string())?
     }
@@ -110,8 +114,8 @@ fn desktop_thread(engine: Arc<Engine>, cmd_rx: Receiver<Cmd>) {
             unsafe { DispatchMessageW(&msg) };
         }
         match cmd_rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(Cmd::Hotkey(triggers, reply)) => {
-                let _ = reply.send(register_hotkeys(hwnd, &mut ids, &triggers));
+            Ok(Cmd::Hotkey(triggers, own, reply)) => {
+                let _ = reply.send(register_hotkeys(hwnd, &mut ids, &triggers, &own));
             }
             Ok(Cmd::Stop) => break,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -126,11 +130,18 @@ fn desktop_thread(engine: Arc<Engine>, cmd_rx: Receiver<Cmd>) {
 
 unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_HOTKEY {
+        // The id picks the target: the global switch, or one sequence's
+        // independent toggle.
+        let id = wp.0 as usize;
         ENGINE.with(|e| {
             if let Ok(guard) = e.try_lock()
                 && let Some(engine) = &*guard
             {
-                engine.toggle();
+                if id < OWN_ID_BASE {
+                    engine.toggle();
+                } else {
+                    engine.toggle_own(id - OWN_ID_BASE);
+                }
             }
         });
         return LRESULT(0);
@@ -138,35 +149,20 @@ unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
-/// Bind one hotkey per keyboard trigger. Returns a warning when a trigger
-/// could not be bound — something else on the desktop owns it.
-fn register_hotkeys(hwnd: HWND, ids: &mut Vec<i32>, triggers: &Triggers) -> Result<Option<String>, String> {
+/// Bind one hotkey per keyboard trigger and per independent sequence key.
+/// Returns a warning when a hotkey could not be bound — something else on
+/// the desktop owns it.
+fn register_hotkeys(hwnd: HWND, ids: &mut Vec<i32>, triggers: &Triggers, own: &[OwnKey]) -> Result<Option<String>, String> {
     // Drop the previous binding so a changed hotkey takes effect.
     for id in ids.drain(..) {
         unsafe { UnregisterHotKey(Some(hwnd), id) }.ok();
     }
     let mut unbound = Vec::new();
     for (i, combo) in triggers.keyboard.iter().enumerate() {
-        let (mods, key) = keys::split_combo(combo)?;
-        let vk = super::keycode_for(&key)?;
-        // NOREPEAT so holding the key toggles once, like a KWin shortcut.
-        let mut fs = MOD_NOREPEAT.0;
-        for m in &mods {
-            if let Some(modifier) = super::modifier(m) {
-                fs |= match modifier.0 {
-                    v if v == VK_LSHIFT.0 => MOD_SHIFT.0,
-                    v if v == VK_LCONTROL.0 => MOD_CONTROL.0,
-                    v if v == VK_LMENU.0 => MOD_ALT.0,
-                    v if v == VK_LWIN.0 => MOD_WIN.0,
-                    _ => 0,
-                };
-            }
-        }
-        let id = i as i32;
-        match unsafe { RegisterHotKey(Some(hwnd), id, HOT_KEY_MODIFIERS(fs), vk.0 as u32) } {
-            Ok(()) => ids.push(id),
-            Err(_) => unbound.push(combo.clone()),
-        }
+        bind(hwnd, ids, i as i32, combo, &mut unbound)?;
+    }
+    for key in own {
+        bind(hwnd, ids, (OWN_ID_BASE + key.pos) as i32, &key.combo, &mut unbound)?;
     }
     Ok((!unbound.is_empty()).then(|| {
         format!(
@@ -174,6 +170,30 @@ fn register_hotkeys(hwnd: HWND, ids: &mut Vec<i32>, triggers: &Triggers) -> Resu
              shortcut. Pick a different hotkey."
         )
     }))
+}
+
+/// One `RegisterHotKey`: NOREPEAT so holding the key fires once, like a KWin
+/// shortcut; the id says what the press means.
+fn bind(hwnd: HWND, ids: &mut Vec<i32>, id: i32, combo: &str, unbound: &mut Vec<String>) -> Result<(), String> {
+    let (mods, key) = keys::split_combo(combo)?;
+    let vk = super::keycode_for(&key)?;
+    let mut fs = MOD_NOREPEAT.0;
+    for m in &mods {
+        if let Some(modifier) = super::modifier(m) {
+            fs |= match modifier.0 {
+                v if v == VK_LSHIFT.0 => MOD_SHIFT.0,
+                v if v == VK_LCONTROL.0 => MOD_CONTROL.0,
+                v if v == VK_LMENU.0 => MOD_ALT.0,
+                v if v == VK_LWIN.0 => MOD_WIN.0,
+                _ => 0,
+            };
+        }
+    }
+    match unsafe { RegisterHotKey(Some(hwnd), id, HOT_KEY_MODIFIERS(fs), vk.0 as u32) } {
+        Ok(()) => ids.push(id),
+        Err(_) => unbound.push(combo.to_string()),
+    }
+    Ok(())
 }
 
 /// Report which window has focus, as it changes: the engine matches the

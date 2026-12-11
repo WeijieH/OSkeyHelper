@@ -60,12 +60,23 @@ pub trait Injector: Send {
     fn emit(&mut self, events: &[InputEvent]) -> std::io::Result<()>;
 }
 
+/// A sequence's independent toggle hotkey, as the platform registers it:
+/// `pos` is the sequence's position in the active configuration (the index
+/// [`Engine::toggle_own`](crate::engine::Engine::toggle_own) flips), `combo`
+/// the key as written ("F5", "ctrl+F9").
+#[derive(Debug, Clone)]
+pub struct OwnKey {
+    pub pos: usize,
+    pub combo: String,
+}
+
 /// Global hotkeys and window-focus reporting: registers the hotkey triggers
 /// and tells the engine when the focused window changes.
 pub trait Desktop: Send + Sync {
-    /// (Re-)register the hotkey. `Ok(Some(warning))` means at least one
-    /// trigger could not be bound (it is taken by something else).
-    fn set_hotkey(&self, triggers: &Triggers) -> Result<Option<String>, String>;
+    /// (Re-)register the global hotkey and every sequence's independent one.
+    /// `Ok(Some(warning))` means at least one trigger could not be bound (it
+    /// is taken by something else).
+    fn set_hotkey(&self, triggers: &Triggers, own: &[OwnKey]) -> Result<Option<String>, String>;
     /// Unregister everything. Safe to call more than once.
     fn stop(&self);
 }

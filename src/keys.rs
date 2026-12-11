@@ -108,6 +108,18 @@ pub fn parse_triggers(spec: &str) -> Result<Triggers, String> {
     Ok(out)
 }
 
+/// The combo a sequence's independent hotkey binds to: a single keyboard
+/// combination like `F5` or `ctrl+F9`. Mouse buttons and wheels belong to the
+/// global hotkey's mouse watcher, not to a sequence's own key.
+pub fn parse_own_key(spec: &str) -> Result<Combo, String> {
+    let (_, key) = split_combo(spec)?;
+    let mname = mouse_name(&key);
+    if !mname.contains('+') && (platform::mouse_button(&mname).is_some() || mouse_wheel(&mname).is_some()) {
+        return Err(format!("{spec:?} is a mouse trigger; an independent hotkey must be a keyboard combination"));
+    }
+    parse_combo(spec)
+}
+
 /// The combo a hold-mode sequence binds to: a bare mouse button, or the plain
 /// number and letter keys. Modifiers, function keys and symbols make no sense
 /// here — a held-down Ctrl is a keyboard that stopped working.

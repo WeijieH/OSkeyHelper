@@ -1,5 +1,6 @@
 //! Talks to KWin over the session bus: loads a small script that registers the
-//! global toggle hotkey and calls us back on hotkey presses and focus changes.
+//! global toggle hotkey and each sequence's independent one, and calls us back
+//! on hotkey presses and focus changes.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -9,7 +10,7 @@ use zbus::blocking::connection::Builder;
 
 use crate::engine::Engine;
 use crate::keys::Triggers;
-use crate::platform::Desktop;
+use crate::platform::{Desktop, OwnKey};
 
 use super::qt_sequence;
 
@@ -31,6 +32,12 @@ impl Callbacks {
         self.engine.toggle();
     }
 
+    /// An independent sequence hotkey fired: `pos` is its position in the
+    /// active configuration.
+    fn own(&self, pos: u32) {
+        self.engine.toggle_own(pos as usize);
+    }
+
     fn active(&self, caption: String, class: String, name: String) {
         self.engine.window_activated(&caption, &class, &name);
     }
@@ -40,9 +47,9 @@ struct KwinDesktop {
     conn: Connection,
     /// The script file while it is loaded into KWin.
     script: Mutex<Option<PathBuf>>,
-    /// How many shortcuts the loaded script registered, so `unload` can
-    /// clear exactly those bindings.
-    shortcuts: Mutex<usize>,
+    /// Every shortcut the loaded script registered, as `(name, Qt sequence)`,
+    /// so `unload` can clear exactly those bindings.
+    bindings: Mutex<Vec<(String, String)>>,
 }
 
 /// A JS string literal.
@@ -59,9 +66,16 @@ fn js(s: &str) -> String {
 }
 
 /// The KWin helper script: reports window focus, and registers one shortcut
-/// per keyboard trigger (`keysender-toggle-0`, `-1`, …).
-fn kwin_script(seqs: &[String]) -> String {
-    let seqs: Vec<String> = seqs.iter().map(|s| js(s)).collect();
+/// per entry. An entry is `(name, Qt sequence, position of the sequence whose
+/// independent hotkey it is)`; an independent entry's callback reports the
+/// sequence to us, a global one toggles the switch.
+fn kwin_script(entries: &[(String, String, Option<usize>)]) -> String {
+    let items: Vec<String> = entries
+        .iter()
+        .map(|(name, seq, own)| {
+            format!("{{name: {}, seq: {}, own: {}, pos: {}}}", js(name), js(seq), own.is_some(), own.unwrap_or(0))
+        })
+        .collect();
     format!(
         r#"const SVC = {svc}, IFACE = {svc};
 function report(w) {{
@@ -70,21 +84,25 @@ function report(w) {{
 }}
 workspace.windowActivated.connect(report);
 report(workspace.activeWindow);
-[{seqs}].forEach(function (seq, i) {{
-    registerShortcut("keysender-toggle-" + i, {text}, seq, function () {{
-        callDBus(SVC, "/", IFACE, "Toggle");
+[{items}].forEach(function (e) {{
+    registerShortcut(e.name, {text}, e.seq, function () {{
+        if (e.own) {{
+            callDBus(SVC, "/", IFACE, "Own", e.pos);
+        }} else {{
+            callDBus(SVC, "/", IFACE, "Toggle");
+        }}
     }});
 }});
 "#,
         svc = js(BUS_NAME),
-        seqs = seqs.join(","),
+        items = items.join(","),
         text = js(SHORTCUT_TEXT),
     )
 }
 
 impl KwinDesktop {
     /// Claims the bus name (so only one keysender runs at a time) and exposes
-    /// the callbacks. The hotkey is registered separately by
+    /// the callbacks. The hotkeys are registered separately by
     /// [`Desktop::set_hotkey`].
     fn connect(engine: Arc<Engine>) -> Result<Self, String> {
         let conn = Builder::session()
@@ -95,19 +113,17 @@ impl KwinDesktop {
                 zbus::Error::NameTaken => "another keysender is already running".to_string(),
                 err => format!("cannot connect to the session bus: {err}"),
             })?;
-        Ok(Self { conn, script: Mutex::new(None), shortcuts: Mutex::new(0) })
+        Ok(Self { conn, script: Mutex::new(None), bindings: Mutex::new(Vec::new()) })
     }
 
     fn unload(&self) {
         // Errors are expected here: usually there is simply nothing to unload.
         let _ = self.conn.call_method(Some(KWIN.0), KWIN.1, Some(KWIN.2), "unloadScript", &(KWIN_PLUGIN,));
         // Drop the saved bindings so a changed hotkey takes effect.
-        let count = *self.shortcuts.lock().unwrap_or_else(|e| e.into_inner());
-        for i in 0..count {
-            let name = format!("keysender-toggle-{i}");
+        let bindings = std::mem::take(&mut *self.bindings.lock().unwrap_or_else(|e| e.into_inner()));
+        for (name, _) in &bindings {
             let _ = self.conn.call_method(Some(ACCEL.0), ACCEL.1, Some(ACCEL.2), "unregister", &("kwin", name.as_str()));
         }
-        *self.shortcuts.lock().unwrap_or_else(|e| e.into_inner()) = 0;
         if let Some(path) = self.script.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = std::fs::remove_file(path);
         }
@@ -115,21 +131,25 @@ impl KwinDesktop {
 }
 
 impl Desktop for KwinDesktop {
-    /// (Re)load the KWin script with the Qt sequences of the keyboard hotkey
-    /// triggers as the toggle shortcuts. Returns a warning if KWin did not
-    /// bind any of them.
-    fn set_hotkey(&self, triggers: &Triggers) -> Result<Option<String>, String> {
-        let mut seqs = Vec::new();
-        for combo in &triggers.keyboard {
-            seqs.push(qt_sequence(combo)?);
+    /// (Re)load the KWin script with the Qt sequences of the global hotkey's
+    /// keyboard triggers and of every independent sequence hotkey. Returns a
+    /// warning if KWin did not bind any of them.
+    fn set_hotkey(&self, triggers: &Triggers, own: &[OwnKey]) -> Result<Option<String>, String> {
+        let mut entries: Vec<(String, String, Option<usize>)> = Vec::new();
+        for (i, combo) in triggers.keyboard.iter().enumerate() {
+            entries.push((format!("keysender-toggle-{i}"), qt_sequence(combo)?, None));
+        }
+        for key in own {
+            entries.push((format!("keysender-own-{}", key.pos), qt_sequence(&key.combo)?, Some(key.pos)));
         }
         self.unload(); // also clears a script left over from a crash
 
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let path = dir.join(format!("keysender-{}.js", std::process::id()));
-        std::fs::write(&path, kwin_script(&seqs)).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::fs::write(&path, kwin_script(&entries)).map_err(|e| format!("{}: {e}", path.display()))?;
         *self.script.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
-        *self.shortcuts.lock().unwrap_or_else(|e| e.into_inner()) = seqs.len();
+        *self.bindings.lock().unwrap_or_else(|e| e.into_inner()) =
+            entries.iter().map(|(name, seq, _)| (name.clone(), seq.clone())).collect();
 
         let load = || -> zbus::Result<()> {
             let reply =
@@ -143,8 +163,7 @@ impl Desktop for KwinDesktop {
 
         // Ask what each shortcut ended up bound to; nothing means it was refused.
         let mut unbound = Vec::new();
-        for (i, seq) in seqs.iter().enumerate() {
-            let name = format!("keysender-toggle-{i}");
+        for (name, seq, _) in &entries {
             let bound = self
                 .conn
                 .call_method(
@@ -169,7 +188,7 @@ impl Desktop for KwinDesktop {
         }))
     }
 
-    /// Unload the KWin script and forget the shortcut. Safe to call twice.
+    /// Unload the KWin script and forget the shortcuts. Safe to call twice.
     fn stop(&self) {
         self.unload();
     }

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Local;
 
-use crate::config::{Profile, Sequence, Step};
+use crate::config::{HoldSeq, Profile, Sequence, Step};
 use crate::keys::Action;
 use crate::platform::{self, InputEvent, Injector, MousePress, MouseWatch};
 
@@ -63,6 +63,9 @@ pub enum Status {
 
 pub struct Engine {
     enabled: AtomicBool,
+    /// Per-sequence on/off, indexed by the sequence's position in the active
+    /// configuration; only read for sequences with their own hotkey on.
+    own_on: Mutex<Vec<bool>>,
     focused: AtomicBool,
     /// Title, class and app id of the window that has focus, as the platform
     /// reported it.
@@ -96,6 +99,7 @@ impl Engine {
     pub fn new() -> Arc<Self> {
         let engine = Arc::new(Engine {
             enabled: AtomicBool::new(false),
+            own_on: Mutex::new(Vec::new()),
             focused: AtomicBool::new(false),
             active_window: Mutex::new(Default::default()),
             paused_until: Mutex::new(None),
@@ -171,7 +175,10 @@ impl Engine {
     }
 
     pub fn status(&self) -> Status {
-        if !self.enabled.load(SeqCst) {
+        // The bar speaks for the whole machine: any sequence on — a global
+        // one or an independent one — is "sending".
+        let any = self.is_enabled() || lock(&self.own_on).iter().any(|&on| on);
+        if !any {
             Status::Off
         } else if self.is_paused() {
             Status::Paused
@@ -198,6 +205,8 @@ impl Engine {
             *current = profile.clone();
             self.generation.fetch_add(1, SeqCst) + 1
         };
+        // Independent sequences come up off; the global switch owns the rest.
+        *lock(&self.own_on) = vec![false; profile.sequences.len() + profile.hold_steps.len()];
         for seq in profile.sequences.iter().cloned() {
             let engine = self.clone();
             thread::Builder::new()
@@ -205,11 +214,11 @@ impl Engine {
                 .spawn(move || engine.run_sequence(generation, seq))
                 .expect("spawn thread");
         }
-        if !profile.hold_steps.is_empty() {
-            let (engine, steps) = (self.clone(), profile.hold_steps.clone());
+        for hold in profile.hold_steps.iter().cloned() {
+            let engine = self.clone();
             thread::Builder::new()
-                .name("hold".into())
-                .spawn(move || engine.run_holds(generation, steps))
+                .name(format!("hold-{}", hold.pos))
+                .spawn(move || engine.run_hold(generation, hold))
                 .expect("spawn thread");
         }
         let mice = lock(&self.mouse_watch).as_ref().map_or(0, MouseWatch::count);
@@ -237,6 +246,39 @@ impl Engine {
         self.set_enabled(!self.is_enabled())
     }
 
+    /// Whether a sequence is on: an independent one follows its own toggle,
+    /// the rest follow the global switch. The UI paints a running dot from
+    /// this, and the runner threads gate on it.
+    pub fn seq_on(&self, independent: bool, pos: usize) -> bool {
+        if independent {
+            lock(&self.own_on).get(pos).copied().unwrap_or(false)
+        } else {
+            self.is_enabled()
+        }
+    }
+
+    /// Flip one sequence's independent toggle (its own hotkey was pressed)
+    /// and log what it did.
+    pub fn toggle_own(&self, pos: usize) {
+        let name = {
+            let profile = self.profile();
+            profile
+                .sequences
+                .iter()
+                .find(|s| s.pos == pos)
+                .map(|s| s.name.clone())
+                .or_else(|| profile.hold_steps.iter().find(|h| h.pos == pos).map(|h| h.step.label.clone()))
+                .unwrap_or_else(|| format!("seq{}", pos + 1))
+        };
+        let on = {
+            let mut own = lock(&self.own_on);
+            let Some(slot) = own.get_mut(pos) else { return };
+            *slot = !*slot;
+            *slot
+        };
+        self.log_cat(LogCat::Send, format!("sequence {name}: {} (own hotkey)", if on { "ON" } else { "OFF" }));
+    }
+
     /// Called with the title / class / app id of the window that just got focus.
     pub fn window_activated(&self, caption: &str, class: &str, name: &str) {
         *lock(&self.active_window) = [caption.into(), class.into(), name.into()];
@@ -260,6 +302,7 @@ impl Engine {
     /// anything still held down.
     pub fn shutdown(&self) {
         self.enabled.store(false, SeqCst);
+        *lock(&self.own_on) = Vec::new();
         self.generation.fetch_add(1, SeqCst);
         *lock(&self.injector) = None;
     }
@@ -323,13 +366,14 @@ impl Engine {
         }
     }
 
-    /// Loops through one sequence's steps while enabled. Restarts from the
-    /// first step every time sending is toggled on.
+    /// Loops through one sequence's steps while it is on. Restarts from the
+    /// first step every time it is switched on.
     fn run_sequence(&self, generation: u64, seq: Sequence) {
         let profile = self.profile();
+        let on = || self.seq_on(seq.independent, seq.pos);
         let mut idx = 0;
         while self.current(generation) {
-            if !self.is_enabled() {
+            if !on() {
                 idx = 0;
                 thread::sleep(TICK);
                 continue;
@@ -342,7 +386,7 @@ impl Engine {
             // Before the step fires, wait a freshly drawn random delay —
             // new on every trigger — so the sequence does not run at
             // perfectly even intervals. Interruptible like the other waits.
-            if step.random_delay > 0.0 && !self.sleep_while(crate::rng::uniform(step.random_delay), || self.is_enabled() && self.current(generation)) {
+            if step.random_delay > 0.0 && !self.sleep_while(crate::rng::uniform(step.random_delay), || on() && self.current(generation)) {
                 idx = 0;
                 continue;
             }
@@ -350,25 +394,24 @@ impl Engine {
             self.sleep_while(step.hold, || self.current(generation));
             self.up(step);
             idx = (idx + 1) % seq.steps.len();
-            if !self.sleep_while(step.wait, || self.is_enabled() && self.current(generation)) {
+            if !self.sleep_while(step.wait, || on() && self.current(generation)) {
                 idx = 0;
             }
         }
     }
 
-    /// Keeps a set of keys/buttons pressed for as long as sending is on and
-    /// the target window is focused. Releases them the moment either stops.
-    fn run_holds(&self, generation: u64, steps: Vec<Step>) {
+    /// Keeps one hold-mode sequence's key pressed for as long as the
+    /// sequence is on and the target window is focused. Releases it the
+    /// moment either stops.
+    fn run_hold(&self, generation: u64, hold: HoldSeq) {
         let profile = self.profile();
         let mut held = false;
         loop {
             let current = self.current(generation);
-            let want = current && self.is_enabled() && self.target_is_active(&profile);
+            let want = current && self.seq_on(hold.independent, hold.pos) && self.target_is_active(&profile);
             if want != held {
                 held = want;
-                for step in &steps {
-                    if want { self.down(step) } else { self.up(step) }
-                }
+                if want { self.down(&hold.step) } else { self.up(&hold.step) }
             }
             if !current {
                 return;
