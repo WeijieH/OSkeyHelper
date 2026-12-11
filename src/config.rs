@@ -339,6 +339,23 @@ impl Config {
         out
     }
 
+    /// Whether two configs differ in everything the engine and the hotkey
+    /// binding care about. The sequences' on/off switches are runtime state
+    /// the form mirrors back from the engine, not edits, so a flip between
+    /// two saves must not count as a change: restarting the sequences on
+    /// every switch would reset their steps and, in pathological setups,
+    /// feed back into itself.
+    pub fn same_modulo_off(&self, other: &Config) -> bool {
+        let mut a = self.clone();
+        let mut b = other.clone();
+        for cf in a.configs.iter_mut().chain(b.configs.iter_mut()) {
+            for seq in &mut cf.sequences {
+                seq.off = false;
+            }
+        }
+        a == b
+    }
+
     /// Check everything and resolve key names to evdev codes.
     pub fn compile(&self) -> Result<Profile, String> {
         let triggers = keys::parse_triggers(&self.hotkey).map_err(|e| format!("hotkey: {e}"))?;

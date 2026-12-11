@@ -33,9 +33,12 @@ impl Callbacks {
     }
 
     /// An independent sequence hotkey fired: `pos` is its position in the
-    /// active configuration.
-    fn own(&self, pos: u32) {
-        self.engine.toggle_own(pos as usize);
+    /// active configuration, as the string the KWin script sends.
+    fn own(&self, pos: String) {
+        match pos.parse::<usize>() {
+            Ok(pos) => self.engine.toggle_own(pos),
+            Err(_) => self.engine.log(format!("KWin sent an unreadable sequence position: {pos:?}")),
+        }
     }
 
     fn active(&self, caption: String, class: String, name: String) {
@@ -87,7 +90,10 @@ report(workspace.activeWindow);
 [{items}].forEach(function (e) {{
     registerShortcut(e.name, {text}, e.seq, function () {{
         if (e.own) {{
-            callDBus(SVC, "/", IFACE, "Own", e.pos);
+            // The position travels as a string: KWin converts a JS number to
+            // a D-Bus numeric variant we cannot reliably match, while a
+            // string always arrives as the string the interface expects.
+            callDBus(SVC, "/", IFACE, "Own", String(e.pos));
         }} else {{
             callDBus(SVC, "/", IFACE, "Toggle");
         }}

@@ -17,7 +17,9 @@ use gpui_kit::component::switch::Switch;
 
 use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, StyledExt, Theme, ThemeMode};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClipboardItem, Context, Entity, Hsla, ScrollHandle, SharedString, Subscription, Task, Window, div, px, svg};
+use gpui_kit::{
+    AnyElement, App, ClipboardItem, Context, Entity, Hsla, ScrollHandle, SharedString, Subscription, Task, Window, div, px, svg,
+};
 
 use crate::config::{Config, ConfigProfile, SeqConfig, SeqMode, StepConfig, CONFIG_VERSION, MAX_SEQUENCES, MAX_STEPS};
 use crate::platform::{Desktop, OwnKey};
@@ -315,7 +317,7 @@ impl KeysenderView {
                 // footer showed last time (a failed save, a stale warning)
                 // is stale now and gives way to this round's verdict.
                 self.error = None;
-                let changed = cfg != self.applied;
+                let changed = !cfg.same_modulo_off(&self.applied);
                 if changed && !self.start(&cfg) {
                     cx.notify();
                     return;
@@ -1070,10 +1072,30 @@ impl KeysenderView {
         }
     }
 
+    /// The global hotkey's keyboard triggers as parsed combos: what an
+    /// independent hotkey must not repeat. Empty when the field does not
+    /// parse, which is an error of its own.
+    fn global_combos(&self, cx: &App) -> Vec<keys::Combo> {
+        let text = self.hotkey.read(cx).value().trim().to_string();
+        keys::parse_triggers(&text)
+            .map(|t| t.keyboard.iter().filter_map(|c| keys::parse_combo(c).ok()).collect())
+            .unwrap_or_default()
+    }
+
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let require_focus = self.require_focus;
         let line = cx.theme().border;
         let tint = accent(cx).opacity(0.07);
+        // The hotkey field frames itself in red while it conflicts with a
+        // sequence's independent hotkey, so the offending field points at
+        // itself instead of only the footer complaining.
+        let combos = self.global_combos(cx);
+        let danger = cx.theme().danger;
+        let hotkey_red = !combos.is_empty()
+            && self.configs[self.active].seqs.iter().any(|seq| {
+                let own = seq.own.read(cx).value().trim().to_string();
+                !own.is_empty() && keys::parse_own_key(&own).is_ok_and(|c| combos.contains(&c))
+            });
         card(cx)
             .child(
                 div()
@@ -1126,7 +1148,7 @@ impl KeysenderView {
                                             .items_center()
                                             .gap_2()
                                             .tooltip(move |_, cx| cx.new(|_| TipText(focus_tip.clone())).into())
-                                            .child(Switch::new("require-focus").small().checked(require_focus).on_click(
+                                            .child(Switch::new("require-focus").small().checked(require_focus).color(accent(cx)).on_click(
                                                 cx.listener(|this, on: &bool, _, cx| {
                                                     this.require_focus = *on;
                                                     this.schedule_sync(cx);
@@ -1146,7 +1168,18 @@ impl KeysenderView {
                         line,
                         tint,
                     ))
-                    .child(field(1, labeled(&self.lang.hotkey, &self.lang.hotkey_hint, &self.lang.tip_hotkey, Input::new(&self.hotkey), cx), line, tint))
+                    .child(field(
+                        1,
+                        labeled(
+                            &self.lang.hotkey,
+                            &self.lang.hotkey_hint,
+                            &self.lang.tip_hotkey,
+                            red_frame(hotkey_red, danger, Input::new(&self.hotkey).bordered(!hotkey_red)),
+                            cx,
+                        ),
+                        line,
+                        tint,
+                    ))
                     .child(field(2, labeled(&self.lang.default_hold, &self.lang.default_hold_hint, &self.lang.tip_default_hold, Input::new(&self.hold), cx), line, tint))
                     .child(field(3, labeled(&self.lang.quick_pause, &self.lang.quick_pause_hint, &self.lang.tip_quick_pause, Input::new(&self.quick_pause), cx), line, tint))
                     .child(field(4, labeled(&self.lang.double_click, &self.lang.double_click_hint, &self.lang.tip_double_click, Input::new(&self.double_click), cx), line, tint))
@@ -1157,11 +1190,17 @@ impl KeysenderView {
         let seq_id = seq.id;
         let mode = seq.mode;
         let muted = cx.theme().muted_foreground;
-        // The dot is the sequence's on/off switch: clicked here, or pressed
-        // through its independent hotkey. Off means the whole card grays out
-        // and the sequence does not run while sending is on.
+        // The switch is the sequence's on/off control: clicked here, or
+        // pressed through its independent hotkey. Off means the whole card
+        // grays out and the sequence does not run while sending is on.
         let on = self.engine.seq_on(pos);
         let off = !on;
+        // The independent hotkey field frames itself in red while it repeats
+        // the global hotkey.
+        let own_text = seq.own.read(cx).value().trim().to_string();
+        let own_conflict =
+            !own_text.is_empty() && keys::parse_own_key(&own_text).is_ok_and(|c| self.global_combos(cx).contains(&c));
+        let danger = cx.theme().danger;
         // Ghost buttons barely react on this dark base; wash them red.
         // Remove buttons: on hover the colours swap (dark on light, light on dark).
         let (inv_fg, inv_bg, inv_line) = (cx.theme().foreground, cx.theme().background, cx.theme().border);
@@ -1276,19 +1315,12 @@ impl KeysenderView {
                     .h_flex()
                     .gap_2()
                     .child(
-                        div()
-                            .id(("seq-dot", seq_id))
-                            .w(px(10.))
-                            .h(px(10.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(if on { accent(cx) } else { cx.theme().border })
-                            .cursor_pointer()
-                            .tooltip({
-                                let tip: SharedString = self.lang.dot_tip.clone().into();
-                                move |_, cx| cx.new(|_| TipText(tip.clone())).into()
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        Switch::new(("seq-on", seq_id))
+                            .small()
+                            .checked(on)
+                            .color(accent(cx))
+                            .tooltip(self.lang.dot_tip.as_str())
+                            .on_click(cx.listener(move |this, _: &bool, _, cx| {
                                 this.engine.toggle_own(pos);
                                 cx.notify();
                             })),
@@ -1306,7 +1338,11 @@ impl KeysenderView {
                                     let tip: SharedString = self.lang.tip_own_key.clone().into();
                                     move |_, cx| cx.new(|_| TipText(tip.clone())).into()
                                 })
-                                .child(Input::new(&seq.own).disabled(off)),
+                                .child(red_frame(
+                                    own_conflict,
+                                    danger,
+                                    Input::new(&seq.own).disabled(off).bordered(!own_conflict),
+                                )),
                         ),
                     )
                     .child(div().flex_1())
@@ -1664,6 +1700,17 @@ fn labeled(
         )
         .child(control)
         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(hint))
+}
+
+/// An input inside a red frame while `red`: a conflicting hotkey field
+/// points at itself. The input drops its own border so only the red frame
+/// shows around it.
+fn red_frame(red: bool, color: Hsla, inner: impl IntoElement) -> AnyElement {
+    if red {
+        div().border_1().border_color(color).rounded_sm().p(px(1.)).child(inner).into_any_element()
+    } else {
+        inner.into_any_element()
+    }
 }
 
 /// The bubble a field's tooltip shows: the mechanism's full explanation,
