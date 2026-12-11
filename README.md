@@ -47,13 +47,14 @@ x86_64-pc-windows-msvc` 零告警；键名表带单元测试，在 Windows 侧�
 ## 运行
 
 ```sh
-cargo run --release                  # 用 ./oskeyhelper.toml，否则 ~/.config/keysender/oskeyhelper.toml
-cargo run --release -- 别的.toml      # 指定配置文件
+cargo build --release                  # 产物在 target/release/keysender
+cargo run --release                    # 用当前目录的 oskeyhelper.toml
+cargo run --release -- 别的.toml       # 指定配置文件
 ```
 
-配置目录在 Linux 是 `~/.config/keysender`，Windows 是
-`%APPDATA%\keysender`。两处都没有配置文件时，程序以一套空配置启动，
-退出时把 `oskeyhelper.toml` 写到当前目录，下次就有得载入了。
+配置只找当前目录：没有就以一套空配置启动，退出时把 `oskeyhelper.toml`
+写到当前目录，下次就有得载入了。暗 / 亮的主题选择与游戏配置分开记，
+放在 `~/.config/keysender`（Windows 是 `%APPDATA%\keysender`）。
 
 一份可以直接用的配置：
 

@@ -28,6 +28,8 @@ use lang::Lang;
 
 /// Where per-user state lives: ~/.config/keysender on Linux,
 /// %APPDATA%\keysender on Windows (the home directory as the fallback).
+/// Only the theme choice is kept here now; the config itself is looked up
+/// in the current directory alone.
 fn config_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     let base = std::env::var_os("APPDATA")
@@ -42,24 +44,16 @@ fn config_dir() -> PathBuf {
     base.join("keysender")
 }
 
-/// The config file name: the program's own, everywhere.
+/// The config file name, in the directory the program was started from.
 const CONFIG_FILE: &str = "oskeyhelper.toml";
 
 fn config_path() -> PathBuf {
     if let Some(arg) = std::env::args_os().nth(1) {
         return PathBuf::from(arg);
     }
-    let local = PathBuf::from(CONFIG_FILE);
-    if local.exists() {
-        return local;
-    }
-    let saved = config_dir().join(CONFIG_FILE);
-    if saved.exists() {
-        return saved;
-    }
-    // Nothing to load anywhere: start from an empty config and write the
-    // file where the program was started from when it exits.
-    local
+    // The current directory and nothing else: no config there means an
+    // empty one, which is written back here on exit.
+    PathBuf::from(CONFIG_FILE)
 }
 
 /// Where the light/dark choice is remembered, apart from the game config.
