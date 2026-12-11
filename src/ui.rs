@@ -639,6 +639,13 @@ impl KeysenderView {
         Ok(ms / 1000.0)
     }
 
+    /// Whether a numeric field is acceptable as typed: a finite, non-negative
+    /// number. Mirrors [`millis`](Self::millis)'s error cases, so a field can
+    /// frame itself in red exactly when the form would refuse to apply.
+    fn num_ok(text: &str) -> bool {
+        text.trim().parse::<f64>().is_ok_and(|v| v.is_finite() && v >= 0.0)
+    }
+
     // ---- actions --------------------------------------------------------------
 
     /// Hand `cfg` to the engine and (re)bind the hotkey. Returns false if the config is invalid.
@@ -1087,16 +1094,23 @@ impl KeysenderView {
         let require_focus = self.require_focus;
         let line = cx.theme().border;
         let tint = accent(cx).opacity(0.07);
-        // The hotkey field frames itself in red while it conflicts with a
-        // sequence's independent hotkey, so the offending field points at
-        // itself instead of only the footer complaining.
+        // Fields frame themselves in red while they would stop the form from
+        // applying, so the offending field points at itself instead of only
+        // the footer complaining: the hotkey while it does not parse or
+        // repeats a sequence's independent hotkey, the millisecond fields
+        // while they hold anything but a non-negative number.
         let combos = self.global_combos(cx);
         let danger = cx.theme().danger;
-        let hotkey_red = !combos.is_empty()
-            && self.configs[self.active].seqs.iter().any(|seq| {
-                let own = seq.own.read(cx).value().trim().to_string();
-                !own.is_empty() && keys::parse_own_key(&own).is_ok_and(|c| combos.contains(&c))
-            });
+        let hotkey_red = combos.is_empty()
+            && !keys::parse_triggers(self.hotkey.read(cx).value().trim()).is_ok()
+            || (!combos.is_empty()
+                && self.configs[self.active].seqs.iter().any(|seq| {
+                    let own = seq.own.read(cx).value().trim().to_string();
+                    !own.is_empty() && keys::parse_own_key(&own).is_ok_and(|c| combos.contains(&c))
+                }));
+        let hold_red = !Self::num_ok(&self.hold.read(cx).value());
+        let quick_red = !Self::num_ok(&self.quick_pause.read(cx).value());
+        let double_red = !Self::num_ok(&self.double_click.read(cx).value());
         card(cx)
             .child(
                 div()
@@ -1181,9 +1195,42 @@ impl KeysenderView {
                         line,
                         tint,
                     ))
-                    .child(field(2, labeled(&self.lang.default_hold, &self.lang.default_hold_hint, &self.lang.tip_default_hold, Input::new(&self.hold), cx), line, tint))
-                    .child(field(3, labeled(&self.lang.quick_pause, &self.lang.quick_pause_hint, &self.lang.tip_quick_pause, Input::new(&self.quick_pause), cx), line, tint))
-                    .child(field(4, labeled(&self.lang.double_click, &self.lang.double_click_hint, &self.lang.tip_double_click, Input::new(&self.double_click), cx), line, tint))
+                    .child(field(
+                        2,
+                        labeled(
+                            &self.lang.default_hold,
+                            &self.lang.default_hold_hint,
+                            &self.lang.tip_default_hold,
+                            red_frame(hold_red, danger, Input::new(&self.hold).bordered(!hold_red)),
+                            cx,
+                        ),
+                        line,
+                        tint,
+                    ))
+                    .child(field(
+                        3,
+                        labeled(
+                            &self.lang.quick_pause,
+                            &self.lang.quick_pause_hint,
+                            &self.lang.tip_quick_pause,
+                            red_frame(quick_red, danger, Input::new(&self.quick_pause).bordered(!quick_red)),
+                            cx,
+                        ),
+                        line,
+                        tint,
+                    ))
+                    .child(field(
+                        4,
+                        labeled(
+                            &self.lang.double_click,
+                            &self.lang.double_click_hint,
+                            &self.lang.tip_double_click,
+                            red_frame(double_red, danger, Input::new(&self.double_click).bordered(!double_red)),
+                            cx,
+                        ),
+                        line,
+                        tint,
+                    ))
             )
     }
 
@@ -1196,11 +1243,14 @@ impl KeysenderView {
         // grays out and the sequence does not run while sending is on.
         let on = self.engine.seq_on(pos);
         let off = !on;
-        // The independent hotkey field frames itself in red while it repeats
-        // the global hotkey.
+        // The independent hotkey field frames itself in red while it does not
+        // parse or repeats the global hotkey.
         let own_text = seq.own.read(cx).value().trim().to_string();
-        let own_conflict =
-            !own_text.is_empty() && keys::parse_own_key(&own_text).is_ok_and(|c| self.global_combos(cx).contains(&c));
+        let own_bad = !own_text.is_empty()
+            && match keys::parse_own_key(&own_text) {
+                Ok(combo) => self.global_combos(cx).contains(&combo),
+                Err(_) => true,
+            };
         let danger = cx.theme().danger;
         // Ghost buttons barely react on this dark base; wash them red.
         // Remove buttons: on hover the colours swap (dark on light, light on dark).
@@ -1250,8 +1300,19 @@ impl KeysenderView {
                 .gap_2()
                 .child(div().h_flex().gap_2().child(column(self.lang.col_key.clone()).flex_1()).child(div().w(px(40.))));
             if let Some(step) = seq.steps.first() {
+                // A holding sequence's single key: one key or mouse button,
+                // nothing else.
+                let key_ok = keys::hold_combo(step.key.read(cx).value().trim()).is_ok();
                 body = body.child(
-                    div().h_flex().gap_2().child(div().flex_1().child(Input::new(&step.key).disabled(off))).child(div().w(px(40.))),
+                    div()
+                        .h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(red_frame(
+                            !key_ok,
+                            danger,
+                            Input::new(&step.key).disabled(off).bordered(!key_ok),
+                        )))
+                        .child(div().w(px(40.))),
                 );
             }
             body.child(div().text_xs().text_color(muted).child(self.lang.hold_hint.clone()))
@@ -1268,15 +1329,41 @@ impl KeysenderView {
             );
             for step in &seq.steps {
                 let step_id = step.id;
+                // Each cell frames itself in red while it would stop the form
+                // from applying: an unparseable key, a wait that is not a
+                // number, a hold or random delay that is neither empty nor a
+                // non-negative number.
+                let key_ok = keys::parse_combo(step.key.read(cx).value().trim()).is_ok();
+                let wait_ok = Self::num_ok(&step.wait.read(cx).value());
+                let hold_text = step.hold.read(cx).value();
+                let hold_ok = hold_text.trim().is_empty() || Self::num_ok(&hold_text);
+                let delay_text = step.delay.read(cx).value();
+                let delay_ok = delay_text.trim().is_empty() || Self::num_ok(&delay_text);
                 steps = steps.child(
                     div()
                         .id(("step", step_id))
                         .h_flex()
                         .gap_2()
-                        .child(div().flex_1().child(Input::new(&step.key).disabled(off)))
-                        .child(div().w(px(120.)).child(Input::new(&step.wait).disabled(off)))
-                        .child(div().w(px(120.)).child(Input::new(&step.hold).disabled(off)))
-                        .child(div().w(px(120.)).child(Input::new(&step.delay).disabled(off)))
+                        .child(div().flex_1().child(red_frame(
+                            !key_ok,
+                            danger,
+                            Input::new(&step.key).disabled(off).bordered(!key_ok),
+                        )))
+                        .child(div().w(px(120.)).child(red_frame(
+                            !wait_ok,
+                            danger,
+                            Input::new(&step.wait).disabled(off).bordered(!wait_ok),
+                        )))
+                        .child(div().w(px(120.)).child(red_frame(
+                            !hold_ok,
+                            danger,
+                            Input::new(&step.hold).disabled(off).bordered(!hold_ok),
+                        )))
+                        .child(div().w(px(120.)).child(red_frame(
+                            !delay_ok,
+                            danger,
+                            Input::new(&step.delay).disabled(off).bordered(!delay_ok),
+                        )))
                         .child(
                             inverted()
                                 .id(("remove-step", step_id))
@@ -1340,11 +1427,7 @@ impl KeysenderView {
                                     let tip: SharedString = self.lang.tip_own_key.clone().into();
                                     move |_, cx| cx.new(|_| TipText(tip.clone())).into()
                                 })
-                                .child(red_frame(
-                                    own_conflict,
-                                    danger,
-                                    Input::new(&seq.own).disabled(off).bordered(!own_conflict),
-                                )),
+                                .child(red_frame(own_bad, danger, Input::new(&seq.own).disabled(off).bordered(!own_bad))),
                         ),
                     )
                     .child(div().flex_1())
