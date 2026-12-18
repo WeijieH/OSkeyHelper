@@ -1,6 +1,6 @@
 [package]
 name = "keysender"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Send repeated keystrokes to a game window on KDE Wayland, toggled by a hotkey"
 
