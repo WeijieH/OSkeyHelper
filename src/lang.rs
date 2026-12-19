@@ -43,7 +43,6 @@ pub struct Lang {
     pub target_window_hint: String,
     pub tip_target_window: String,
     pub only_when_focused: String,
-    pub only_when_focused_hint: String,
     pub tip_only_when_focused: String,
     pub hotkey: String,
     pub hotkey_hint: String,
@@ -83,7 +82,6 @@ pub struct Lang {
     max_steps: String,
 
     // Configurations (the tabs above the sequences).
-    pub configs: String,
     pub add_config: String,
     pub remove_config: String,
     pub last_config: String,
@@ -114,7 +112,6 @@ pub struct Lang {
     pub ph_step_key: String,
     pub ph_delay: String,
     pub ph_hold: String,
-    pub ph_seq_name: String,
     pub ph_own_key: String,
 
     // Error templates; the `{name}` placeholders are filled in below.

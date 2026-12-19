@@ -109,14 +109,14 @@ fn main() {
     }
 
     // Problems with the config are shown in the window rather than fatal.
-    let (config, load_error, file_version) = if path.exists() {
+    let (config, startup) = if path.exists() {
         match Config::load(&path) {
-            Ok((cfg, version)) => (cfg, None, version),
-            Err(err) => (Config::default(), Some(err), config::CONFIG_VERSION.to_string()),
+            Ok((cfg, version)) => (cfg, ui::Startup { path, version, error: None }),
+            Err(err) => (Config::default(), ui::Startup { path, version: config::CONFIG_VERSION.to_string(), error: Some(err) }),
         }
     } else {
         engine.log(format!("no config at {} yet; an empty one is written there when the program exits", path.display()));
-        (Config::default(), None, config::CONFIG_VERSION.to_string())
+        (Config::default(), ui::Startup { path, version: config::CONFIG_VERSION.to_string(), error: None })
     };
     let lang = Lang::load(&config.language);
 
@@ -159,20 +159,7 @@ fn main() {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| {
-                    ui::KeysenderView::new(
-                        engine,
-                        desktop,
-                        path,
-                        config,
-                        lang,
-                        load_error,
-                        file_version,
-                        snapshot,
-                        window,
-                        cx,
-                    )
-                })
+                cx.new(|cx| ui::KeysenderView::new(engine, desktop, startup, config, snapshot, window, cx))
             })
             // The window opens asynchronously now; nothing here needs the
             // handle, so let the task run in the background and log a

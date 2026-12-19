@@ -37,7 +37,6 @@ target_window = "Target window"
 target_window_hint = "partial match"
 tip_target_window = "Matches the window title, class and app id: a substring of any of them counts."
 only_when_focused = "Only when focused"
-only_when_focused_hint = "auto-pause"
 tip_only_when_focused = "Sends pause while you are alt-tabbed away from the target window, and resume once it is back."
 hotkey = "Hotkey"
 hotkey_hint = "e.g. F3|F9|Mouse4"
@@ -53,7 +52,6 @@ double_click_hint = "max gap"
 tip_double_click = "Two left clicks closer together than this gap count as one double click."
 
 # ---- configs ----
-configs = "Configs"
 add_config = "+ Config"
 remove_config = "Remove this configuration"
 last_config = "The last configuration cannot be removed"
@@ -88,7 +86,6 @@ ph_step_key = "key, e.g. 1 or shift+lmb"
 ph_delay = "0 = off"
 ph_hold = "default"
 ph_own_key = "Independent hotkey"
-ph_seq_name = "name (optional)"
 
 # ---- config templates ----
 config_name = "Config {n}"

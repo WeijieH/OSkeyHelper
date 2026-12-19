@@ -18,11 +18,11 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, StyledExt, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Hsla, MouseButton, ScrollHandle, SharedString, Subscription, Task,
-    Window, div, px, svg,
+    AnyElement, AnyView, App, ClipboardItem, Context, Entity, FontWeight, Hsla, MouseButton, ScrollHandle, SharedString, Subscription,
+    Task, Window, div, px, svg,
 };
 
-use crate::config::{Config, ConfigProfile, SeqConfig, SeqMode, StepConfig, CONFIG_VERSION, MAX_SEQUENCES, MAX_STEPS};
+use crate::config::{Config, ConfigProfile, SeqConfig, SeqMode, StepConfig, CONFIG_VERSION, DEFAULT_THEME_COLOR, MAX_SEQUENCES, MAX_STEPS};
 use crate::platform::{Desktop, OwnKey};
 use crate::engine::{Engine, LogCat, Status};
 use crate::keys;
@@ -64,6 +64,15 @@ struct ConfigForm {
 /// gpui paints SVGs as a tinted alpha mask, which makes the hole show whatever
 /// is behind the glyph and the silhouette readable at 16 px on any background.
 const GLYPH_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="3 3 18 18"><path fill="#000" fill-rule="evenodd" d="M7.5 3h9A4.5 4.5 0 0 1 21 7.5v9a4.5 4.5 0 0 1-4.5 4.5h-9A4.5 4.5 0 0 1 3 16.5v-9A4.5 4.5 0 0 1 7.5 3ZM13.4 4.6 7.2 13.6h3.7L9.6 19.8l7.2-9.4h-3.9Z"/></svg>"##;
+
+/// Where the config file came from at startup: the path the program writes
+/// back to, the version marker the file's header carried (empty = none),
+/// and the error loading it, if any.
+pub struct Startup {
+    pub path: PathBuf,
+    pub version: String,
+    pub error: Option<String>,
+}
 
 pub struct KeysenderView {
     engine: Arc<Engine>,
@@ -130,11 +139,9 @@ pub struct KeysenderView {
 
     _subscriptions: Vec<Subscription>,
     _poll: Task<()>,
-    /// The debounced "the form changed" task; each new change replaces it.
+    /// The debounced "the form changed" task; each new change replaces it,
+    /// and dropping a gpui task cancels it, so only the newest wait lives.
     sync_task: Option<Task<()>>,
-    /// Bumped on every change, so a task that finally runs after a newer
-    /// one was scheduled knows to stand down.
-    sync_gen: u64,
 }
 
 /// A duration the way the time fields show it: whole milliseconds. The
@@ -147,15 +154,14 @@ impl KeysenderView {
     pub fn new(
         engine: Arc<Engine>,
         desktop: Arc<dyn Desktop>,
-        path: PathBuf,
+        startup: Startup,
         config: Config,
-        lang: Lang,
-        load_error: Option<String>,
-        file_version: String,
         snapshot: Arc<Mutex<Option<Config>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let Startup { path, version: file_version, error: load_error } = startup;
+        let lang = Lang::load(&config.language);
         let mut subscriptions = Vec::new();
         let mut field = |placeholder: &str, cx: &mut Context<Self>| {
             let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -271,7 +277,6 @@ impl KeysenderView {
             _subscriptions: subscriptions,
             _poll: poll,
             sync_task: None,
-            sync_gen: 0,
         };
         this.fill_form(&config, window, cx);
         this.start(&config);
@@ -295,16 +300,9 @@ impl KeysenderView {
     /// is validated, handed to the engine and written to the file. Every new
     /// change replaces the pending task, so typing costs nothing.
     fn schedule_sync(&mut self, cx: &mut Context<Self>) {
-        self.sync_gen += 1;
-        let generation = self.sync_gen;
         self.sync_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(250)).await;
-            this.update(cx, |this, cx| {
-                if this.sync_gen == generation {
-                    this.sync(cx);
-                }
-            })
-            .ok();
+            this.update(cx, |this, cx| this.sync(cx)).ok();
         }));
     }
 
@@ -342,9 +340,9 @@ impl KeysenderView {
     }
 
     /// Open the desktop's file picker and remember whatever comes back. The
-    /// dialog is a subprocess on its own thread; a small task waits for it
-    /// without tying up a worker, and the result is loaded on the next frame,
-    /// where the window is at hand. A second click while the dialog is out
+    /// dialog blocks on a subprocess of its own, so it runs on the background
+    /// pool; the answer returns to the interface thread, where a picked file
+    /// is loaded on the next frame. A second click while the dialog is out
     /// does nothing.
     fn pick_config(&mut self, cx: &mut Context<Self>) {
         if self.dialog_open {
@@ -354,41 +352,17 @@ impl KeysenderView {
         cx.notify();
         let title = self.lang.pick_config.clone();
         let dir = self.path.parent().map(|p| p.to_path_buf());
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(crate::platform::pick_file(&title, dir.as_deref()));
-        });
         cx.spawn(async move |this, cx| {
-            loop {
-                match rx.try_recv() {
-                    Ok(picked) => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.dialog_open = false;
-                            // A cancelled dialog simply closes; a file that
-                            // was picked is loaded on the next frame.
-                            if let Some(path) = picked {
-                                this.pending_pick = Some(path);
-                            }
-                            cx.notify();
-                        });
-                        break;
-                    }
-                    // The thread died without answering (it cannot); give up
-                    // rather than wait forever.
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.dialog_open = false;
-                            cx.notify();
-                        });
-                        break;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(100))
-                            .await;
-                    }
+            let picked = cx.background_executor().spawn(async move { crate::platform::pick_file(&title, dir.as_deref()) }).await;
+            this.update(cx, |this, cx| {
+                this.dialog_open = false;
+                // A cancelled dialog simply closes; a file that was picked is loaded on the next frame.
+                if let Some(path) = picked {
+                    this.pending_pick = Some(path);
                 }
-            }
+                cx.notify();
+            })
+            .ok();
         })
         .detach();
     }
@@ -954,7 +928,7 @@ impl KeysenderView {
             .border_l_1()
             .border_color(line)
             .hover(move |s| s.bg(hover))
-            .tooltip(move |_, cx| cx.new(|_| TipText(file_tip.clone().into())).into())
+            .tooltip(tip_bubble(file_tip.into()))
             .on_click(cx.listener(|this, _, _, cx| this.pick_config(cx)))
             .child(div().flex_none().text_sm().child(IconName::FileText))
             .child(div().min_w(px(0.)).overflow_hidden().text_sm().text_color(muted).truncate().child(file_name));
@@ -1003,7 +977,7 @@ impl KeysenderView {
                     .size(px(40.))
                     .flex_shrink_0(),
             )
-            .tooltip(move |_, cx| cx.new(|_| TipText(tip.clone())).into())
+            .tooltip(tip_bubble(tip))
             .on_click(cx.listener(|this, _, _, cx| {
                 let was_on = this.engine.is_enabled();
                 this.engine.toggle();
@@ -1101,13 +1075,14 @@ impl KeysenderView {
         // while they hold anything but a non-negative number.
         let combos = self.global_combos(cx);
         let danger = cx.theme().danger;
-        let hotkey_red = combos.is_empty()
-            && !keys::parse_triggers(self.hotkey.read(cx).value().trim()).is_ok()
-            || (!combos.is_empty()
-                && self.configs[self.active].seqs.iter().any(|seq| {
-                    let own = seq.own.read(cx).value().trim().to_string();
-                    !own.is_empty() && keys::parse_own_key(&own).is_ok_and(|c| combos.contains(&c))
-                }));
+        // Red while the field would stop the form from applying: while it
+        // does not parse, or while an independent hotkey repeats one of its
+        // keyboard triggers.
+        let hotkey_red = !keys::parse_triggers(self.hotkey.read(cx).value().trim()).is_ok()
+            || self.configs[self.active].seqs.iter().any(|seq| {
+                let own = seq.own.read(cx).value().trim().to_string();
+                !own.is_empty() && keys::parse_own_key(&own).is_ok_and(|c| combos.contains(&c))
+            });
         let hold_red = !Self::num_ok(&self.hold.read(cx).value());
         let quick_red = !Self::num_ok(&self.quick_pause.read(cx).value());
         let double_red = !Self::num_ok(&self.double_click.read(cx).value());
@@ -1152,7 +1127,7 @@ impl KeysenderView {
                                     .child(
                                         div()
                                             .id("target-window-label")
-                                            .tooltip(move |_, cx| cx.new(|_| TipText(tip.clone())).into())
+                                            .tooltip(tip_bubble(tip))
                                             .text_sm()
                                             .child(self.lang.target_window.clone()),
                                     )
@@ -1162,7 +1137,7 @@ impl KeysenderView {
                                             .h_flex()
                                             .items_center()
                                             .gap_2()
-                                            .tooltip(move |_, cx| cx.new(|_| TipText(focus_tip.clone())).into())
+                                            .tooltip(tip_bubble(focus_tip))
                                             .child(Switch::new("require-focus").small().checked(require_focus).color(accent(cx)).on_click(
                                                 cx.listener(|this, on: &bool, _, cx| {
                                                     this.require_focus = *on;
@@ -1368,10 +1343,7 @@ impl KeysenderView {
                             inverted()
                                 .id(("remove-step", step_id))
                                 .w(px(40.))
-                                .tooltip({
-                                    let tip: SharedString = self.lang.remove_step.clone().into();
-                                    move |_, cx| cx.new(|_| TipText(tip.clone())).into()
-                                })
+                                .tooltip(tip_bubble(self.lang.remove_step.clone().into()))
                                 .child("✕")
                                 .when(!off, |d| d.on_click(cx.listener(move |this, _, _, cx| this.remove_step(seq_id, step_id, cx)))),
                         ),
@@ -1423,10 +1395,7 @@ impl KeysenderView {
                             div()
                                 .w(px(150.))
                                 .id(("own-key", seq_id))
-                                .tooltip({
-                                    let tip: SharedString = self.lang.tip_own_key.clone().into();
-                                    move |_, cx| cx.new(|_| TipText(tip.clone())).into()
-                                })
+                                .tooltip(tip_bubble(self.lang.tip_own_key.clone().into()))
                                 .child(red_frame(own_bad, danger, Input::new(&seq.own).disabled(off).bordered(!own_bad))),
                         ),
                     )
@@ -1647,18 +1616,16 @@ fn parse_hex(text: &str) -> Option<Hsla> {
 
 /// Install the accent colour from the config (falls back to the default blue).
 pub fn set_accent(text: &str, cx: &mut App) {
-    let color = parse_hex(text).or_else(|| parse_hex("#2F7BFF")).unwrap();
-    if text.trim().is_empty() || parse_hex(text).is_none() {
+    let color = parse_hex(text).unwrap_or_else(|| {
         eprintln!("keysender: theme_color {text:?} is not a #RRGGBB colour; using the default");
-    }
+        parse_hex(DEFAULT_THEME_COLOR).expect("the default accent parses")
+    });
     cx.set_global(Accent(color));
 }
 
 fn accent(cx: &App) -> Hsla {
-    cx.try_global::<Accent>().map_or_else(|| parse_hex("#2F7BFF").unwrap(), |a| a.0)
+    cx.try_global::<Accent>().map_or_else(|| parse_hex(DEFAULT_THEME_COLOR).unwrap(), |a| a.0)
 }
-
-
 
 /// A slightly lighter / darker shade, for hover states.
 fn shade(mut c: Hsla, by: f32) -> Hsla {
@@ -1780,7 +1747,7 @@ fn labeled(
         .child(
             div()
                 .id(label.clone())
-                .tooltip(move |_, cx| cx.new(|_| TipText(tip.clone())).into())
+                .tooltip(tip_bubble(tip))
                 .child(div().h(px(20.)).text_sm().child(label)),
         )
         .child(control)
@@ -1798,6 +1765,12 @@ fn red_frame(red: bool, color: Hsla, inner: impl IntoElement) -> AnyElement {
     }
 }
 
+/// The tooltip builder every hint uses: hovering shows `text` in a
+/// [`TipText`] bubble.
+fn tip_bubble(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| cx.new(|_| TipText(text.clone())).into()
+}
+
 /// The bubble a field's tooltip shows: the mechanism's full explanation,
 /// which the brief hint under the label cannot carry.
 struct TipText(SharedString);
@@ -1808,20 +1781,23 @@ impl Render for TipText {
         // gpui puts a tooltip 1px from the pointer, so the cursor sits on top
         // of its first line. A transparent margin on the top / left pushes the
         // visible bubble out from under the cursor.
-        div().pt(px(18.)).pl(px(12.)).child(
         div()
-            .px_2()
-            .py_1()
-            .max_w(px(300.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            // The tooltip layer does not inherit the theme's default text
-            // colour, so name the popover's own foreground: dark text on the
-            // light bubble, light text on the dark one.
-            .text_color(theme.popover_foreground)
-            .child(div().text_sm().child(self.0.clone())),
-        )
+            .pt(px(18.))
+            .pl(px(12.))
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .max_w(px(300.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    // The tooltip layer does not inherit the theme's default
+                    // text colour, so name the popover's own foreground: dark
+                    // text on the light bubble, light text on the dark one.
+                    .text_color(theme.popover_foreground)
+                    .child(div().text_sm().child(self.0.clone())),
+            )
     }
 }
 
@@ -1927,10 +1903,9 @@ impl Render for KeysenderView {
                             .text_color(x_color)
                             .when(!can_remove, |this| this.opacity(0.35))
                             .when(can_remove, |this| this.cursor_pointer().hover(move |s| s.bg(hover_bg).text_color(hover_fg).border_color(hover_bg)))
-                            .tooltip({
-                                let tip: SharedString = if can_remove { self.lang.remove_config.clone().into() } else { self.lang.last_config.clone().into() };
-                                move |_, cx| cx.new(|_| TipText(tip.clone())).into()
-                            })
+                            .tooltip(tip_bubble(
+                                if can_remove { self.lang.remove_config.clone().into() } else { self.lang.last_config.clone().into() },
+                            ))
                             .child("✕")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();

@@ -25,7 +25,6 @@ pub enum Action {
 pub struct Combo {
     pub mods: Vec<KeyCode>,
     pub action: Action,
-    pub mouse: bool,
 }
 
 fn mouse_wheel(name: &str) -> Option<i32> {
@@ -55,14 +54,14 @@ pub(crate) fn split_combo(combo: &str) -> Result<(Vec<String>, String), String> 
 pub fn parse_combo(combo: &str) -> Result<Combo, String> {
     let (mods, key) = split_combo(combo)?;
     let mname = mouse_name(&key);
-    let (action, mouse) = if let Some(dir) = mouse_wheel(&mname) {
-        (Action::Wheel(dir), true)
+    let action = if let Some(dir) = mouse_wheel(&mname) {
+        Action::Wheel(dir)
     } else if let Some(btn) = platform::mouse_button(&mname) {
-        (Action::Key(btn), true)
+        Action::Key(btn)
     } else {
-        (Action::Key(platform::keycode_for(&key)?), false)
+        Action::Key(platform::keycode_for(&key)?)
     };
-    Ok(Combo { mods: mods.iter().filter_map(|m| platform::modifier(m)).collect(), action, mouse })
+    Ok(Combo { mods: mods.iter().filter_map(|m| platform::modifier(m)).collect(), action })
 }
 
 /// A hotkey spec with several triggers in parallel, `F3|F9|mouse4`: each part
@@ -75,8 +74,6 @@ pub struct Triggers {
     pub keyboard: Vec<String>,
     /// Codes the mouse watcher toggles on, driver aliases included.
     pub mouse: Vec<KeyCode>,
-    /// The mouse triggers as written, for the status hint.
-    pub mouse_names: Vec<String>,
 }
 
 pub fn parse_triggers(spec: &str) -> Result<Triggers, String> {
@@ -92,7 +89,6 @@ pub fn parse_triggers(spec: &str) -> Result<Triggers, String> {
         // A bare mouse button name is a mouse trigger; anything else — a key,
         // or a combination — goes to the platform as a keyboard shortcut.
         if !mname.contains('+') && platform::mouse_button(&mname).is_some() {
-            out.mouse_names.push(part.to_string());
             out.mouse.extend(platform::mouse_trigger_codes(&mname));
             continue;
         }
@@ -128,7 +124,7 @@ pub fn hold_combo(name: &str) -> Result<Combo, String> {
     let name = name.trim();
     let mname = mouse_name(name);
     if !mname.contains('+') && let Some(btn) = platform::mouse_button(&mname) {
-        return Ok(Combo { mods: Vec::new(), action: Action::Key(btn), mouse: true });
+        return Ok(Combo { mods: Vec::new(), action: Action::Key(btn) });
     }
     let mut chars = name.chars();
     let (Some(first), None) = (chars.next(), chars.next()) else { return Err(bad()) };
@@ -136,7 +132,7 @@ pub fn hold_combo(name: &str) -> Result<Combo, String> {
     if !plain {
         return Err(bad());
     }
-    Ok(Combo { mods: Vec::new(), action: Action::Key(platform::keycode_for(&first.to_string())?), mouse: false })
+    Ok(Combo { mods: Vec::new(), action: Action::Key(platform::keycode_for(&first.to_string())?) })
 }
 
 #[cfg(test)]
@@ -148,15 +144,13 @@ mod tests {
         let c = parse_combo("shift+3").unwrap();
         assert_eq!(c.mods.len(), 1);
         assert_eq!(c.action, Action::Key(platform::keycode_for("3").unwrap()));
-        assert!(!c.mouse);
 
         let c = parse_combo("Ctrl + LMB").unwrap();
         assert_eq!(c.mods.len(), 1);
-        assert!(c.mouse);
         assert!(matches!(c.action, Action::Key(_)));
 
         assert_eq!(parse_combo("wheel_down").unwrap().action, Action::Wheel(-1));
-        assert!(parse_combo("mouse5").unwrap().mouse);
+        assert!(parse_combo("mouse5").is_ok());
         assert!(parse_combo("hyper+1").is_err());
         assert!(parse_combo("").is_err());
         assert!(parse_combo("+").is_err());
@@ -167,7 +161,6 @@ mod tests {
         let t = parse_triggers("F3|F9|Mouse4").unwrap();
         assert_eq!(t.keyboard, vec!["F3".to_string(), "F9".to_string()]);
         assert_eq!(t.mouse, platform::mouse_trigger_codes("mouse4"));
-        assert_eq!(t.mouse_names, vec!["Mouse4".to_string()]);
         // A mouse button alone is a valid spec; a keyboard one too.
         assert!(parse_triggers("mouse5").unwrap().keyboard.is_empty());
         assert!(parse_triggers("ctrl+F9").unwrap().mouse.is_empty());
@@ -182,8 +175,6 @@ mod tests {
         for good in ["1", "9", "a", "z", "mouse4", "RMB", "lmb"] {
             assert!(hold_combo(good).is_ok(), "{good} should be holdable");
         }
-        assert!(hold_combo("mouse4").unwrap().mouse);
-        assert!(!hold_combo("1").unwrap().mouse);
         for bad in ["F5", "ctrl", "shift+1", "space", "0", "nope", ""] {
             assert!(hold_combo(bad).is_err(), "{bad} should not be holdable");
         }

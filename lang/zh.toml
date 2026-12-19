@@ -36,7 +36,6 @@ target_window = "目标窗口"
 target_window_hint = "部分匹配"
 tip_target_window = "按窗口标题、类名或应用 ID 匹配：任一包含该片段即算命中。"
 only_when_focused = "仅窗口聚焦时"
-only_when_focused_hint = "自动暂停"
 tip_only_when_focused = "切走（Alt-Tab）时暂停发送，回到目标窗口后自动恢复。"
 hotkey = "全局快捷键"
 hotkey_hint = "例如 F3|F9|Mouse4"
@@ -52,7 +51,6 @@ double_click_hint = "最大间隔"
 tip_double_click = "两次左键点击间隔小于该值才算一次双击。"
 
 # ---- 配置 ----
-configs = "配置"
 add_config = "+ 配置"
 remove_config = "移除该配置"
 last_config = "最后一个配置不能移除"
@@ -87,7 +85,6 @@ ph_step_key = "按键，例如 1 或 shift+lmb"
 ph_delay = "0 = 关闭"
 ph_hold = "默认"
 ph_own_key = "独立快捷键"
-ph_seq_name = "名称（可选）"
 
 # ---- 配置模板 ----
 config_name = "配置 {n}"

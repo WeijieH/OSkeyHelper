@@ -10,6 +10,9 @@ use crate::platform::KeyCode;
 use crate::keys::{self, Combo};
 
 pub const DEFAULT_HOLD: f64 = 0.03;
+/// The accent colour a config without `theme_color` gets, and the one the
+/// interface falls back to when the field holds something unparseable.
+pub const DEFAULT_THEME_COLOR: &str = "#2F7BFF";
 /// How many sequences the interface lets you add.
 pub const MAX_SEQUENCES: usize = 6;
 /// How many steps a single sequence may have.
@@ -155,7 +158,7 @@ fn default_language() -> String {
 }
 
 fn default_theme_color() -> String {
-    "#2F7BFF".into()
+    DEFAULT_THEME_COLOR.into()
 }
 
 fn default_window_width() -> f64 {
