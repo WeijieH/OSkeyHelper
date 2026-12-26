@@ -32,7 +32,10 @@ windows = { version = "0.101.0", features = [
 ] }
 
 [profile.release]
-opt-level = 3
+# Optimize a small GUI utility for binary size rather than peak throughput.
+opt-level = "s"
 strip = true
 lto = "fat"
 codegen-units = 1
+# The UI has no recovery path for panics; omit unwinding support code.
+panic = "abort"
